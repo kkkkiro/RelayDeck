@@ -112,18 +112,34 @@ internal static class RelaySmoke
         window.Loaded+=(_,_)=>{
             try
             {
-                bool privateDefault=false;
-                window.Dispatcher.BeginInvoke(new Action(()=>{
-                    var dialog=app.Windows.OfType<Dialog>().Single();
-                    dialog.Opacity=0;
-                    Find<TextBox>(dialog).First().Text="두 번째 계정";
-                    privateDefault=Find<CheckBox>(dialog).Single().IsChecked==false &&
-                        Find<TextBlock>(dialog).Any(t=>t.Text.Contains("시크릿 창"));
-                    Capture(dialog,"add-account.png");
-                    dialog.DialogResult=false;
-                }),System.Windows.Threading.DispatcherPriority.Loaded);
-                window.Add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if(!privateDefault)throw new Exception("private login not offered by default");
+                foreach(LoginMode? choice in new LoginMode?[]{LoginMode.Regular,LoginMode.Private,LoginMode.Regular,null})
+                {
+                    bool normalDefault=false,modeVisible=false;
+                    window.Dispatcher.BeginInvoke(new Action(()=>{
+                        var dialog=app.Windows.OfType<Dialog>().Single();
+                        dialog.Opacity=0;
+                        var fields=Find<TextBox>(dialog).ToArray();
+                        fields[0].Text="두 번째 계정";
+                        var modes=Find<RadioButton>(dialog).Where(r=>r.GroupName=="LoginWindow").ToList();
+                        var link=Find<CheckBox>(dialog).Single();
+                        normalDefault=link.IsChecked==false && modes.Count==2 && modes[0].IsChecked==true &&
+                            modes[1].IsChecked==false && Find<TextBlock>(dialog).Any(t=>t.Text.Contains("Google로 계속하기"));
+                        if(choice==LoginMode.Private)modes[1].IsChecked=true;
+                        if(choice==null)
+                        {
+                            link.IsChecked=true;
+                            fields[1].Text=opts.Folder;
+                        }
+                        dialog.UpdateLayout();
+                        modeVisible=modes.All(r=>r.IsVisible==choice.HasValue);
+                        if(choice==LoginMode.Regular)Capture(dialog,"add-account.png");
+                        Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }),System.Windows.Threading.DispatcherPriority.Loaded);
+                    var profile=Dialog.Edit(window,opts,null,out var chosen);
+                    if(!normalDefault || !modeVisible || choice!=chosen || profile==null ||
+                        !Directory.Exists(profile.Directory) || (chosen==null)!=Preferences.Same(profile.Directory,opts.Folder))
+                        throw new Exception("wrong login choice or default for "+choice);
+                }
                 foreach(var (enabled,soonest) in new[]{(true,true),(false,true),(true,false)})
                 {
                     bool restored=false;

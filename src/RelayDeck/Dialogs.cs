@@ -69,7 +69,7 @@ internal sealed partial class Dialog : Window
         return dlg.ShowDialog(owner)==true ? dlg.FolderName : null;
     }
 
-    public static Profile? Edit(MainWindow owner, Preferences pref, Profile? old)
+    public static Profile? Edit(MainWindow owner, Preferences pref, Profile? old, out LoginMode? loginMode)
     {
         var d = new Dialog(owner, old==null ? "계정 추가" : "계정 이름 변경",old==null ? "추가 후 로그인" : "저장");
         var label=Input(old?.Label ?? "");
@@ -84,22 +84,41 @@ internal sealed partial class Dialog : Window
         row.Children.Add(browse);
         var path=Input(old?.Directory ?? Preferences.DefaultConfig);
         row.Children.Add(path);
-        const string loginNote="기존 계정은 로그인 상태로 유지됩니다. 새 시크릿 창에서 추가할 계정으로 Claude에 로그인하세요.";
-        var note=Info(loginNote);
+        var privateWindow=new RadioButton {Content="시크릿 창",GroupName="LoginWindow",
+            VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0)};
         if(old==null)
         {
+            var login=new StackPanel();
+            login.Children.Add(Caption("로그인 창"));
+            var modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
+            var regular=new RadioButton {Content="일반 창 (Chrome 우선)",GroupName="LoginWindow",IsChecked=true,
+                VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0)};
+            modes.Children.Add(regular);
+            modes.Children.Add(privateWindow);
+            login.Children.Add(modes);
+            var note=Info("");
+            void DescribeLogin() => note.Text=privateWindow.IsChecked==true
+                ? "기존 로그인과 분리된 창에서 새로 로그인합니다. 이번에만 시크릿 창을 사용합니다."
+                : "‘Google로 계속하기’를 눌러 Gmail 계정을 선택하세요. Claude에 이미 로그인되어 있으면 기존 계정으로 바로 연결될 수 있습니다.";
+            regular.Checked+=(_,_)=>DescribeLogin();
+            privateWindow.Checked+=(_,_)=>DescribeLogin();
+            DescribeLogin();
+            login.Children.Add(note);
+            d.body.Children.Add(login);
             d.body.Children.Add(link);
             d.body.Children.Add(row);
-            d.body.Children.Add(note);
+            var pathNote=Info("계정이 로그인된 .claude 등의 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.");
+            pathNote.Visibility=Visibility.Collapsed;
+            d.body.Children.Add(pathNote);
             link.Checked+=(_,_)=>{
-                row.Visibility=Visibility.Visible;
+                login.Visibility=Visibility.Collapsed;
+                row.Visibility=pathNote.Visibility=Visibility.Visible;
                 d.accept.Content="연결";
-                note.Text="계정이 로그인된 .claude 등의 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.";
             };
             link.Unchecked+=(_,_)=>{
-                row.Visibility=Visibility.Collapsed;
+                login.Visibility=Visibility.Visible;
+                row.Visibility=pathNote.Visibility=Visibility.Collapsed;
                 d.accept.Content="추가 후 로그인";
-                note.Text=loginNote;
             };
             browse.Click+=(_,_)=>{
                 var dir=Browse(d,path.Text,"기존 Claude Code 계정 설정 폴더 선택");
@@ -122,7 +141,7 @@ internal sealed partial class Dialog : Window
                 if(name=="" || name.Any(char.IsControl)) {d.problem.Text="계정 이름을 입력하세요."; return;}
                 if(pref.Profiles.Any(p=>p!=old && string.Equals(name,p.Label,StringComparison.OrdinalIgnoreCase)))
                     {d.problem.Text="이미 사용 중인 계정 이름입니다.";return;}
-                string dir=old?.Directory ?? (link.IsChecked==true ? path.Text.Trim().Trim('"') : Preferences.NewDirectory());
+                string dir=old?.Directory ?? (link.IsChecked==true ? path.Text.Trim().Trim('"') : owner.NewProfileDirectory());
                 if(old==null && link.IsChecked==true && (!Path.IsPathFullyQualified(dir) || !Directory.Exists(dir)))
                     {d.problem.Text="기존 설정 폴더의 전체 경로를 선택하세요.";return;}
                 dir=Preferences.Normalize(dir);
@@ -134,7 +153,10 @@ internal sealed partial class Dialog : Window
             }
             catch { d.problem.Text="설정 경로와 폴더 접근 권한을 확인하세요."; }
         };
-        return d.ShowDialog()==true ? result : null;
+        bool accepted=d.ShowDialog()==true;
+        loginMode=accepted && old==null && link.IsChecked!=true
+            ? (privateWindow.IsChecked==true ? LoginMode.Private : LoginMode.Regular) : null;
+        return accepted ? result : null;
     }
 
     public static bool Configure(MainWindow owner, Preferences current, Claude? detected, IEnumerable<AccountRow> accounts)

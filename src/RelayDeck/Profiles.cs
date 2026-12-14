@@ -26,7 +26,6 @@ internal sealed class Preferences
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RelayDeck");
     public static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     public static bool Same(string a, string b) => string.Equals(Normalize(a), Normalize(b), StringComparison.OrdinalIgnoreCase);
-    public static string NewDirectory() => Path.Combine(Root, "Profiles", Guid.NewGuid().ToString("N"));
 
     // Import only dashboard metadata once. The CLI keeps its existing login and transcript paths.
     public static Preferences Open(string root, string previousRoot)

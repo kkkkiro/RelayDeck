@@ -20,7 +20,7 @@ internal static class Program
     {
         try
         {
-            if(args is [_] && PrivateLogin.ForwardIfRequested(args))return 0;
+            if(args is [_] && BrowserLogin.ForwardIfRequested(args))return 0;
             if(args is ["--relay-event",var nonce])
             {
                 RelaySignal.Forward(nonce,Console.OpenStandardInput()).GetAwaiter().GetResult();
@@ -31,6 +31,12 @@ internal static class Program
                 return RelaySmoke.MockCli(testRoot,args);
             if (Environment.GetEnvironmentVariable("RELAYDECK_TEST_CHILD")=="1")
             {
+                if(args is ["--new-window",SampleLogin])
+                {
+                    var reports=Environment.GetEnvironmentVariable("RELAYDECK_BROWSER_REPORTS")!;
+                    File.WriteAllText(Path.Combine(reports,"regular"),"started");
+                    return 0;
+                }
                 if(args.Length>0 && args[0].StartsWith("--user-data-dir="))
                 {
                     var reports=Environment.GetEnvironmentVariable("RELAYDECK_BROWSER_REPORTS")!;
@@ -49,7 +55,7 @@ internal static class Program
                 else if(args is ["auth","login"])
                 {
                     var browser=Environment.GetEnvironmentVariable("BROWSER");
-                    if(browser!=Environment.ProcessPath || !Guid.TryParse(Environment.GetEnvironmentVariable(PrivateLogin.Channel),out _))return 2;
+                    if(browser!=Environment.ProcessPath || !Guid.TryParse(Environment.GetEnvironmentVariable(BrowserLogin.Channel),out _))return 2;
                     File.WriteAllLines(stamp,[Environment.CurrentDirectory,string.Join(' ',args),Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")??"clean"]);
                     var address=File.Exists(Path.Combine(folder,"invalid")) ? "https://example.com/oauth/authorize?test" : SampleLogin;
                     var start=new System.Diagnostics.ProcessStartInfo(browser!){UseShellExecute=false,CreateNoWindow=true,ArgumentList={address}};
@@ -103,7 +109,7 @@ internal static class Program
             Assert(File.ReadAllLines(stampA).SequenceEqual(new[]{cli.QueryFolder,"auth login","clean"}),"CLI login process on A");
             cli.Options(a,work,false).Environment.TryGetValue("BROWSER",out var sessionBrowser);
             Assert(Environment.GetEnvironmentVariable("BROWSER")==previousBrowser && sessionBrowser==previousBrowser &&
-                !cli.Options(b,work,true).Environment.ContainsKey(PrivateLogin.Channel),"browser override scoped to login child only");
+                !cli.Options(b,work,true).Environment.ContainsKey(BrowserLogin.Channel),"browser override scoped to login child only");
             File.WriteAllText(Path.Combine(b.Directory,"invalid"),"");
             url=null;
             await cli.Login(b,address=>url=address,()=>failures++,CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(8));
@@ -111,7 +117,13 @@ internal static class Program
             File.Delete(stampB);
             var reports=Directory.CreateDirectory(Path.Combine(root,"browser-reports"));
             Environment.SetEnvironmentVariable("RELAYDECK_BROWSER_REPORTS",reports.FullName);
-            var privateWindow=new PrivateBrowser(Environment.ProcessPath!,false);
+            var regularWindow=new LoginBrowser(Environment.ProcessPath!,false,LoginMode.Regular);
+            var stamp=Path.Combine(reports.FullName,"regular");
+            await cli.Login(a,regularWindow.Open,()=>failures++,CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(8));
+            for(int i=0;i<50 && !File.Exists(stamp);i++)await Task.Delay(100);
+            Assert(failures==1 && File.Exists(stamp),"regular sign-in opens the original CLI URL in the browser's normal window");
+            File.Delete(stamp);
+            var privateWindow=regularWindow with {Mode=LoginMode.Private};
             for(int i=0;i<2;i++)
                 await cli.Login(a,privateWindow.Open,()=>failures++,CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(8));
             for(int i=0;i<50 && reports.GetFiles().Length!=2;i++)await Task.Delay(100);
@@ -250,14 +262,18 @@ internal static class Program
     }
     static void LoginChecks()
     {
-        Assert(PrivateLogin.IsLoginUrl(SampleLogin) && PrivateLogin.IsLoginUrl("https://claude.ai/oauth/authorize?test=1"),"subscription login destinations");
+        Assert(BrowserLogin.IsLoginUrl(SampleLogin) && BrowserLogin.IsLoginUrl("https://claude.ai/oauth/authorize?test=1"),"subscription login destinations");
         Assert(new[]{"http://claude.ai/oauth/authorize?x","https://claude.ai.invalid/oauth/authorize?x",
             "https://claude.ai:404/oauth/authorize?x","https://example.com@claude.ai/oauth/authorize?x",
             "https://claude.ai/unrelated?x","--new-window","file:///C:/invalid",SampleLogin+"\n--arg"}
-            .All(url=>!PrivateLogin.IsLoginUrl(url)),"reject non-login URLs, credentials, invalid schemes, ports and arguments");
+            .All(url=>!BrowserLogin.IsLoginUrl(url)),"reject non-login URLs, credentials, invalid schemes, ports and arguments");
         foreach(bool edge in new[]{false,true})
         {
-            var browser=new PrivateBrowser(edge ? "msedge.exe" : "chrome.exe",edge);
+            var browser=new LoginBrowser(edge ? "msedge.exe" : "chrome.exe",edge,LoginMode.Private);
+            var regular=(browser with {Mode=LoginMode.Regular}).Options(SampleLogin);
+            Assert(!regular.UseShellExecute && regular.ArgumentList.SequenceEqual(new[]{"--new-window",SampleLogin}) &&
+                !regular.Environment.ContainsKey(BrowserLogin.Channel) && !regular.Environment.ContainsKey("CLAUDE_CONFIG_DIR"),
+                browser.Exe+" regular login keeps the browser profile without private flags");
             string dir=Path.GetFullPath(@"artifacts\로그인 & 테스트\profile");
             var start=browser.Options(SampleLogin,dir);
             Assert(!start.UseShellExecute && start.ArgumentList.Contains(edge ? "--inprivate" : "--incognito") &&

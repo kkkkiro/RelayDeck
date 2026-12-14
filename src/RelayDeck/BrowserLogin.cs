@@ -7,7 +7,7 @@ namespace RelayDeck;
 
 // Only the auth login child has BROWSER set to this executable. The short-lived
 // callback passes one URL to the requesting dashboard and never starts a second UI.
-internal static class PrivateLogin
+internal static class BrowserLogin
 {
     internal const string Channel="RELAYDECK_LOGIN_CHANNEL";
     const int MaxLength=16384;
@@ -76,21 +76,24 @@ internal static class PrivateLogin
     }
 }
 
-internal sealed record PrivateBrowser(string Exe,bool Edge)
+internal enum LoginMode { Regular, Private }
+
+internal sealed record LoginBrowser(string Exe,bool Edge,LoginMode Mode)
 {
-    static bool PrivateDisabled(string policy,string name)
+    static bool ModeBlocked(string policy,string name,LoginMode mode)
     {
         foreach(string hive in new[]{"HKEY_LOCAL_MACHINE","HKEY_CURRENT_USER"})
-            if(Registry.GetValue(hive+@"\SOFTWARE\Policies\"+policy,name,null) is 1)return true;
+            if(Registry.GetValue(hive+@"\SOFTWARE\Policies\"+policy,name,null) is int setting &&
+                (mode==LoginMode.Private ? setting==1 : setting==2))return true;
         return false;
     }
 
-    internal static PrivateBrowser? Resolve()
+    internal static LoginBrowser? Resolve(LoginMode mode)
     {
         foreach(bool edge in new[]{false,true})
         {
-            if(edge ? PrivateDisabled(@"Microsoft\Edge","InPrivateModeAvailability")
-                    : PrivateDisabled(@"Google\Chrome","IncognitoModeAvailability"))continue;
+            if(edge ? ModeBlocked(@"Microsoft\Edge","InPrivateModeAvailability",mode)
+                    : ModeBlocked(@"Google\Chrome","IncognitoModeAvailability",mode))continue;
             string relative=edge ? @"Microsoft\Edge\Application\msedge.exe" : @"Google\Chrome\Application\chrome.exe";
             foreach(var folder in new[]{Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.ProgramFilesX86,
                 Environment.SpecialFolder.LocalApplicationData})
@@ -98,31 +101,42 @@ internal sealed record PrivateBrowser(string Exe,bool Edge)
                 string root=Environment.GetFolderPath(folder);
                 if(!Path.IsPathFullyQualified(root))continue;
                 string path=Path.Combine(root,relative);
-                if(File.Exists(path))return new(path,edge);
+                if(File.Exists(path))return new(path,edge,mode);
             }
         }
         return null;
     }
 
-    internal ProcessStartInfo Options(string url,string directory)
+    internal ProcessStartInfo Options(string url,string? directory=null)
     {
-        if(!PrivateLogin.IsLoginUrl(url) || !Path.IsPathFullyQualified(directory))throw new InvalidDataException();
-        var start=new ProcessStartInfo(Exe){UseShellExecute=false,WorkingDirectory=directory};
-        // Incognito windows in the same browser profile share cookies. Isolate every login.
-        start.ArgumentList.Add("--user-data-dir="+directory);
-        start.ArgumentList.Add(Edge ? "--inprivate" : "--incognito");
+        if(!BrowserLogin.IsLoginUrl(url))throw new InvalidDataException();
+        var start=new ProcessStartInfo(Exe){UseShellExecute=false};
+        // A normal window uses the browser's existing profile. Only an explicit
+        // private login gets a disposable profile, separate from other private windows.
+        if(Mode==LoginMode.Private)
+        {
+            if(directory==null || !Path.IsPathFullyQualified(directory))throw new InvalidDataException();
+            start.WorkingDirectory=directory;
+            start.ArgumentList.Add("--user-data-dir="+directory);
+            start.ArgumentList.Add(Edge ? "--inprivate" : "--incognito");
+            start.ArgumentList.Add("--no-first-run");
+            start.ArgumentList.Add("--no-default-browser-check");
+            start.ArgumentList.Add("--disable-background-mode");
+        }
         start.ArgumentList.Add("--new-window");
-        start.ArgumentList.Add("--no-first-run");
-        start.ArgumentList.Add("--no-default-browser-check");
-        start.ArgumentList.Add("--disable-background-mode");
         start.ArgumentList.Add(url);
-        start.Environment.Remove(PrivateLogin.Channel);
+        start.Environment.Remove(BrowserLogin.Channel);
         start.Environment.Remove("CLAUDE_CONFIG_DIR");
         return start;
     }
 
     public void Open(string url)
     {
+        if(Mode==LoginMode.Regular)
+        {
+            using var browser=Process.Start(Options(url)) ?? throw new IOException();
+            return;
+        }
         var temp=Directory.CreateTempSubdirectory("RelayDeck-Login-");
         try
         {

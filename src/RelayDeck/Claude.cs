@@ -150,7 +150,7 @@ internal sealed record Claude(string Exe, string? Script = null)
     {
         string cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
-        return PrivateLogin.Run(Options(p,cwd,false,"auth","login"),open,failed,token);
+        return BrowserLogin.Run(Options(p,cwd,false,"auth","login"),open,failed,token);
     }
 
     public Process Open(Profile p, string folder, params string[] arguments)

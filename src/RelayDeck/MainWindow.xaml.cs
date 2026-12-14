@@ -10,6 +10,7 @@ public partial class MainWindow : Window
 {
     readonly Preferences settings;
     readonly string storageRoot;
+    internal string NewProfileDirectory()=>Path.Combine(storageRoot,"Profiles",Guid.NewGuid().ToString("N"));
     readonly List<AccountRow> accounts = [];
     readonly CancellationTokenSource closed = new();
     readonly SemaphoreSlim slots = new(2);
@@ -92,10 +93,11 @@ public partial class MainWindow : Window
         }
         bool ready=!r.Busy && !r.SigningIn && !r.Launching;
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
-        Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),ready && cli!=null &&
-             !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory));
+        bool canLogin=ready && cli!=null && !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory);
+        Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),canLogin);
+        Item("시크릿 창에서 로그인…",async ()=>await SignIn(r,LoginMode.Private),canLogin);
         Item("이름 및 설정 경로…",()=>{
-            var p=Dialog.Edit(this,settings,r.Profile);
+            var p=Dialog.Edit(this,settings,r.Profile,out _);
             if(p==null) return;
             foreach(var w in watches.Values.Where(w=>w.Profile==r.Profile))w.Profile=p;
             settings.Profiles[accounts.IndexOf(r)]=p;
@@ -242,7 +244,7 @@ public partial class MainWindow : Window
         }
     }
 
-    async Task SignIn(AccountRow r)
+    async Task SignIn(AccountRow r,LoginMode mode=LoginMode.Regular)
     {
         if(cli==null || r.Busy || r.SigningIn || r.Launching || !accounts.Contains(r)) return;
         if(r.Who!=null && MessageBox.Show(this,"이 설정 폴더의 로그인을 변경합니다.\n다른 계정을 추가하려면 ‘계정 추가’를 사용하세요.\n\n다시 로그인할까요?",
@@ -253,14 +255,15 @@ public partial class MainWindow : Window
         try
         {
             if(!Directory.Exists(r.Profile.Directory)) { Warn("계정 설정 폴더를 찾지 못했습니다.");return; }
-            var browser=PrivateBrowser.Resolve();
+            var browser=LoginBrowser.Resolve(mode);
+            string window=mode==LoginMode.Private ? "시크릿 창" : "일반 창";
             if(browser==null)
             {
-                Warn("시크릿 창을 열 수 있는 Chrome 또는 Edge를 찾지 못했습니다. 브라우저 설치와 비공개 모드 사용 가능 여부를 확인하세요.");
+                Warn($"{window}을 열 수 있는 Chrome 또는 Edge를 찾지 못했습니다. 브라우저 설치와 사용 가능 여부를 확인하세요.");
                 return;
             }
             await cli.Login(r.Profile,browser.Open,
-                ()=>Warn("시크릿 창을 열지 못했습니다. 로그인 터미널에 표시된 주소를 새 시크릿 창에 붙여 넣어 주세요."),closed.Token);
+                ()=>Warn($"{window}을 열지 못했습니다. 로그인 터미널에 표시된 주소를 브라우저의 {window}에 붙여 넣어 주세요."),closed.Token);
         }
         catch(OperationCanceledException) { return; }
         catch { Warn("로그인 창을 열지 못했습니다. 설정에서 Claude Code 경로를 확인하세요."); }
@@ -323,7 +326,7 @@ public partial class MainWindow : Window
     }
     async void AddClick(object sender,RoutedEventArgs e)
     {
-        var p=Dialog.Edit(this,settings,null);
+        var p=Dialog.Edit(this,settings,null,out var loginMode);
         if(p==null) return;
         settings.Profiles.Add(p);
         Insert(p);
@@ -335,8 +338,8 @@ public partial class MainWindow : Window
         Scroller.ScrollToBottom();
         if(cli==null) { SettingsClick(sender,e); return; }
         await Fetch(row);
-        if(row.NeedsLogin && !closed.IsCancellationRequested && Preferences.Same(Path.GetDirectoryName(p.Directory)??p.Directory,Path.Combine(Preferences.Root,"Profiles")))
-            await SignIn(row);
+        if(row.NeedsLogin && !closed.IsCancellationRequested && loginMode is {} mode)
+            await SignIn(row,mode);
     }
     void ScrollChanged(object sender,ScrollChangedEventArgs e)
     {
