@@ -9,6 +9,7 @@ namespace RelayDeck;
 public partial class MainWindow : Window
 {
     readonly Preferences settings;
+    readonly string storageRoot;
     readonly List<AccountRow> accounts = [];
     readonly CancellationTokenSource closed = new();
     readonly SemaphoreSlim slots = new(2);
@@ -25,9 +26,10 @@ public partial class MainWindow : Window
     static DateTimeOffset Now => DateTimeOffset.Now;
     public MainWindow() : this(Preferences.Open(Preferences.Root,
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QuotaDesk")),false) { }
-    internal MainWindow(Preferences options, bool preview)
+    internal MainWindow(Preferences options, bool preview, string? dataRoot=null)
     {
         settings=options;
+        storageRoot=dataRoot??Preferences.Root;
         InitializeComponent();
         var area=SystemParameters.WorkArea;
         scale=preview ? 1 : Math.Min(1,Math.Min((area.Width-24)/970,(area.Height-55)/485));
@@ -46,7 +48,7 @@ public partial class MainWindow : Window
         if (preview) return;
         Loaded+=async (_,_)=>{clock.Start();CheckSessions();sessionClock.Start();await Connect();};
         sessionClock.Tick+=(_,_)=>CheckSessions();
-        Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel();};
+        Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
         clock.Tick+=async (_,_)=>{
             var now=Now;
             foreach(var r in accounts) r.Paint(now,settings.ShowRemainingTime);
@@ -62,7 +64,7 @@ public partial class MainWindow : Window
 
     void Fit(bool initial)
     {
-        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
+        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(settings.AutoSwitch?40:0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
         if(WindowState==WindowState.Normal && (initial||Height<desired))
         {
             Height=desired;
@@ -95,16 +97,19 @@ public partial class MainWindow : Window
         Item("이름 및 설정 경로…",()=>{
             var p=Dialog.Edit(this,settings,r.Profile);
             if(p==null) return;
+            foreach(var w in watches.Values.Where(w=>w.Profile==r.Profile))w.Profile=p;
             settings.Profiles[accounts.IndexOf(r)]=p;
             r.Profile=p;
             Save();
-            r.Paint(Now,settings.ShowRemainingTime);
+            Sessions();
         });
         m.Items.Add(new Separator());
         Item("목록에서 제거…",()=>{
             if(MessageBox.Show(this,"‘"+r.Profile.Label+"’ 계정을 목록에서 제거할까요?\n로그인과 대화 기록은 폴더에 남습니다.\n\n"+r.Profile.Directory,
                 "계정 제거",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
             settings.Profiles.Remove(r.Profile);
+            settings.SwitchAccounts.Remove(RelayPolicy.Key(r.Profile,r.Who));
+            foreach(var w in watches.Values.Where(w=>w.Profile==r.Profile).ToArray())Disarm(w.Session.Id);
             accounts.Remove(r);
             Rows.Children.Remove(r);
             Save();
@@ -115,8 +120,8 @@ public partial class MainWindow : Window
 
     void Save()
     {
-        try { settings.Save(Preferences.Root); saved=true; }
-        catch { saved=false; Warn("변경 사항을 저장할 수 없습니다. 다음 실행에 적용되지 않습니다.\n"+Preferences.Root); }
+        try { settings.Save(storageRoot); saved=true; }
+        catch { saved=false; Warn("변경 사항을 저장할 수 없습니다. 다음 실행에 적용되지 않습니다.\n"+storageRoot); }
         UpdateLabels(Now);
     }
 
@@ -150,6 +155,7 @@ public partial class MainWindow : Window
     }
     void UpdateLabels(DateTimeOffset now)
     {
+        UpdateRelay();
         CountLabel.Text=accounts.Count.ToString();
         Empty.Visibility=accounts.Count==0 ? Visibility.Visible : Visibility.Collapsed;
         LastUpdate.Text=updating||active>0 ? "계정 확인 중…" :
@@ -173,6 +179,7 @@ public partial class MainWindow : Window
         updating=true;
         UpdateLabels(Now);
         cli=Claude.Resolve(settings.Executable);
+        if(cli!=null)cli=cli with {QueryFolder=Path.Combine(storageRoot,"Query")};
         string version="";
         if(cli!=null)
         {
@@ -295,11 +302,16 @@ public partial class MainWindow : Window
     void ChooseClick(object sender,RoutedEventArgs e) => Pick();
     async void SettingsClick(object sender,RoutedEventArgs e)
     {
+        if(watches.Values.Any(w=>w.Pending))CancelRelayClick(sender,e);
         string previousPath=settings.Executable;
         int previousInterval=settings.Interval;
-        if(!Dialog.Configure(this,settings,cli)) return;
+        if(!Dialog.Configure(this,settings,cli,accounts)) return;
+        if(previousPath!=settings.Executable || !settings.AutoSwitch)DisarmAll();
+        else CancelTransfers();
+        relayMessage="";
         Save();
-        Repaint();
+        Sessions();
+        Fit(false);
         if(cli==null || previousPath!=settings.Executable) await Connect();
         else if(previousInterval!=settings.Interval) nextRefresh=Now.AddMinutes(settings.Interval);
     }

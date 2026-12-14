@@ -94,7 +94,7 @@
             </StackPanel>
           </Button>
           <Button x:Name="Settings" Click="SettingsClick" Padding="0" Width="36" Margin="9,0,0,0"
-              ToolTip="한도 초기화 표시, 자동 새로고침 및 실행 파일 설정" AutomationProperties.Name="설정">
+              ToolTip="한도 표시, 자동 계정 전환, 새로고침 및 실행 파일 설정" AutomationProperties.Name="설정">
             <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="17"/>
           </Button>
         </StackPanel>
@@ -135,6 +135,15 @@
                   Padding="8,4" Background="White" BorderBrush="#CCD7EB" VerticalContentAlignment="Center"
                   AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged"/>
         <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </DockPanel>
+      <DockPanel x:Name="RelayPanel" Visibility="Collapsed" Margin="0,8,0,0">
+        <Button x:Name="CancelRelay" Content="전환 취소" DockPanel.Dock="Right" Height="29" Padding="12,0"
+                Click="CancelRelayClick" Margin="10,0,0,0" Visibility="Collapsed"/>
+        <Border Background="#D5E5FC" CornerRadius="5" Padding="8,4" VerticalAlignment="Center" Margin="0,0,12,0">
+          <TextBlock Text="자동 전환" FontSize="12" Foreground="#204AB2" FontWeight="Bold"/>
+        </Border>
+        <TextBlock x:Name="RelayText" Foreground="#284367" VerticalAlignment="Center" TextWrapping="Wrap"
+                   FontSize="13" AutomationProperties.LiveSetting="Polite"/>
       </DockPanel>
       </StackPanel>
     </Border>

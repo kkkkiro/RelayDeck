@@ -19,6 +19,14 @@ internal static class Program
     {
         try
         {
+            if(args is ["--relay-event",var nonce])
+            {
+                RelaySignal.Forward(nonce,Console.OpenStandardInput()).GetAwaiter().GetResult();
+                return 0;
+            }
+            if(args is ["relay-smoke",var mode])return RelaySmoke.Run(mode);
+            if(Environment.GetEnvironmentVariable("RELAYDECK_SMOKE_ROOT") is {} testRoot)
+                return RelaySmoke.MockCli(testRoot,args);
             if (Environment.GetEnvironmentVariable("RELAYDECK_TEST_CHILD")=="1")
             {
                 var folder=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")!;
@@ -38,6 +46,7 @@ internal static class Program
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
             Evaluate();
+            RelayChecks();
             LaunchTest().GetAwaiter().GetResult();
             if(args.FirstOrDefault()!="core") Render();
             Console.WriteLine(count+" checks passed.");
@@ -191,6 +200,70 @@ internal static class Program
         Assert(Remaining(null)=="초기화 시각 미제공","missing time is not a countdown");
         Assert(Preferences.Same(p.Directory+"\\",p.Directory.ToUpperInvariant()),"canonical profile paths");
     }
+    static void RelayChecks()
+    {
+        var now=DateTimeOffset.Now;
+        var dir=Directory.CreateDirectory(Path.GetFullPath("artifacts/Checks/policy")).FullName;
+        var a=new Profile("A",Path.Combine(dir,"a"));
+        var b=new Profile("B",Path.Combine(dir,"b"));
+        var c=new Profile("C",Path.Combine(dir,"c"));
+        var owner=new Identity("a@example.com","max","one");
+        var second=owner with {Email="b@example.com"};
+        var third=owner with {Email="c@example.com"};
+        var p=new Preferences {Profiles=[a,b,c]};
+        Assert(!p.AutoSwitch && p.SwitchAccounts.Count==0,"auto switch defaults off");
+        p.SwitchAccounts=[RelayPolicy.Key(a,owner),RelayPolicy.Key(b,second),RelayPolicy.Key(c,third)];
+        Assert(!RelayPolicy.Allowed(p,a,owner),"disabled switch overrides opt-ins");
+        p.AutoSwitch=true;
+        p.Save(dir);
+        p=Preferences.Load(dir);
+        Assert(RelayPolicy.Allowed(p,b,second) && !File.ReadAllText(Path.Combine(dir,"dashboard.json")).Contains("@example.com"),"participation persists without emails");
+        Assert(!RelayPolicy.Allowed(p,a,second) && !RelayPolicy.Allowed(p,a,owner with {Organization="two"}),"login and organization change require opt-in");
+        p.Share=false;
+        Assert(!RelayPolicy.Allowed(p,a,owner),"independent sessions never switch");
+        p.Share=true;
+        WindowLimit Limit(double used)=>new("session","",used,now.AddHours(2));
+        var model=new WindowLimit("model","Opus",100,now.AddDays(2));
+        Readout report=new(owner,[Limit(25),model]);
+        Assert(RelayPolicy.Exhausted(report,"claude-opus-5-5",now) && !RelayPolicy.Exhausted(report,"sonnet",now),"matching model required for scoped limit");
+        Assert(!RelayPolicy.Exhausted(report with {Limits=[Limit(100)]},"",now.AddHours(3)) &&
+            !RelayPolicy.Exhausted(report with {Error="unavailable"},"opus",now),"expired or failed query is not proof of exhaustion");
+        Assert(RelayPolicy.Exhausted(report with {Limits=[Limit(100)]},"",now),"session exhausted");
+        var tried=new HashSet<string>(StringComparer.OrdinalIgnoreCase){owner.Email};
+        var bData=new Readout(second,[Limit(20),new("week","",68,now.AddDays(3))]);
+        var cData=new Readout(third,[Limit(50)]);
+        Profile? Pick()=>RelayPolicy.Choose(p,owner,"opus",tried,[(a,new(owner,[Limit(0)])),(b,bData),(c,cData)],now);
+        Assert(Pick()==c,"highest minimum remaining across applicable windows");
+        tried.Add(third.Email.ToUpperInvariant());
+        Assert(Pick()==b,"no switching back to tried accounts");
+        bData=bData with {Limits=[Limit(10),model]};
+        Assert(Pick()==null,"exhausted target excluded");
+        bData=bData with {Limits=[Limit(10)],Error="offline"};
+        Assert(Pick()==null,"stale display cannot trigger a switch");
+        bData=bData with {Error=null};
+        p.SwitchAccounts.Remove(RelayPolicy.Key(b,second));
+        Assert(Pick()==null,"unselected account excluded");
+        var s=new Conversation();
+        RelaySignal? Parse(string error,string agent="")=>RelaySignal.Parse(System.Text.Json.JsonSerializer.SerializeToElement(
+            new {session_id=s.Id,agent_id=agent,hook_event_name="StopFailure",error,prompt="private text"}));
+        Assert(Parse("rate_limit") is {Kind:"limit",Prompt:""} && Parse("overloaded")?.Kind=="other" &&
+            Parse("rate_limit","child")==null,"only main rate limit events without prompt contents");
+        s.FileName=Path.Combine(dir,s.Id+".jsonl");
+        var id=Guid.NewGuid();
+        string Record(object value)=>System.Text.Json.JsonSerializer.Serialize(value)+"\n";
+        File.WriteAllText(s.FileName,Record(new {type="api-request",sessionId=s.Id,@params=new {model="claude-opus-5-5"}})+
+            Record(new {type="assistant",sessionId=s.Id,uuid=id,error="rate_limit",isApiErrorMessage=true}));
+        Assert(LimitFailure.Latest(s)==new LimitFailure(id,"claude-opus-5-5"),"matching interrupted message and model");
+        File.AppendAllText(s.FileName,Record(new {type="api-request",sessionId=s.Id,@params=new {model="sonnet"}}));
+        Assert(LimitFailure.Latest(s)==new LimitFailure(id,"sonnet"),"late interactive API metadata preserves the failure");
+        File.AppendAllText(s.FileName,Record(new {type="user",sessionId=s.Id,promptId="new"})+
+            Record(new {type="assistant",sessionId=s.Id,uuid=id,error="rate_limit",isApiErrorMessage=true}));
+        Assert(LimitFailure.Latest(s,"old")==null && LimitFailure.Latest(s,"new")!=null,"ignore delayed failure from old prompt");
+        File.AppendAllText(s.FileName,Record(new {type="user",sessionId=s.Id}));
+        Assert(LimitFailure.Latest(s)==null,"new user input invalidates old failure");
+        File.AppendAllText(s.FileName,Record(new {type="assistant",sessionId=s.Id,uuid=id,error="rate_limit",isApiErrorMessage=true,apiErrorIsTransient=true}));
+        Assert(LimitFailure.Latest(s)==null,"transient error is not a switch");
+    }
     static void Render()
     {
         var app=new Application();
@@ -211,6 +284,8 @@ internal static class Program
             for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
             if(file is "preview" or "calendar")
             {
+                settings.AutoSwitch=file=="preview";
+                foreach(var p in settings.Profiles.Take(2))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
                 var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
                     Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
                 settings.Conversations.Add(s);
@@ -231,7 +306,7 @@ internal static class Program
             enc.Save(stream);
             Assert(stream.Length>4000,file+" off-screen UI");
         }
-        Draw("preview",4,1120,830);
+        Draw("preview",4,1120,872);
         Draw("calendar",4,1120,830);
         Draw("narrow",5,906,958);
         Draw("empty",0,1000,472);

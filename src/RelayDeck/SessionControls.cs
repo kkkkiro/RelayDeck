@@ -99,7 +99,7 @@ public partial class MainWindow
     {
         binding=true;
         var current=settings.Current();
-        bool running=current?.Running()==true;
+        bool running=current!=null && (current.Running() || InTransfer(current));
         Sharing.IsChecked=settings.Share;
         Sharing.IsEnabled=!opening;
         ChooseFolder.IsEnabled=!opening;
@@ -132,11 +132,13 @@ public partial class MainWindow
             row.Resume=current!=null;
         }
         binding=false;
+        UpdateRelay();
         Repaint();
     }
     void ShareClick(object sender,RoutedEventArgs e)
     {
         settings.Share=Sharing.IsChecked==true;
+        if(!settings.Share) { DisarmAll();relayMessage=""; }
         Save();
         Sessions();
     }
@@ -166,7 +168,8 @@ public partial class MainWindow
         bool changed=false;
         foreach(var s in settings.Conversations.Where(s=>s.Pid>0).ToArray())
         {
-            if(s.Running())continue;
+            if(s.Running() || InTransfer(s))continue;
+            Disarm(s.Id);
             s.Pid=0;
             s.RunningProfile="";
             s.StartUtc=0;
@@ -189,6 +192,7 @@ public partial class MainWindow
     void StartTerminal(AccountRow row)
     {
         var existing=settings.Current();
+        if(existing!=null && InTransfer(existing))throw new InvalidOperationException("자동 전환이 진행 중입니다.");
         Conversation? session=null;
         string[] args=[];
         if(settings.Share)
@@ -196,9 +200,12 @@ public partial class MainWindow
             session=existing ?? new Conversation {Origin=row.Profile.Directory,Folder=settings.Folder};
             args=session.Arguments(existing==null);
         }
-        using var proc=cli!.Open(row.Profile,settings.Folder,args);
-        if(session==null)return;
-        session.Track(proc,row.Profile);
+        if(session==null)
+        {
+            using var independent=cli!.Open(row.Profile,settings.Folder,args);
+            return;
+        }
+        StartShared(session,row.Profile,row.Who!,args,null);
         if(existing==null)settings.Conversations.Add(session);
         settings.Selected[settings.Folder]=session.Id;
         Save();

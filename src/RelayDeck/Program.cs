@@ -5,8 +5,13 @@ namespace RelayDeck;
 internal static class Program
 {
     [STAThread]
-    public static void Main()
+    public static void Main(string[] args)
     {
+        if(args is ["--relay-event",var channel])
+        {
+            RelaySignal.Forward(channel,Console.OpenStandardInput()).GetAwaiter().GetResult();
+            return;
+        }
         // Keep the interprocess lock shared with the previous release so both cannot resume a session.
         using var mutex=new Mutex(true,@"Local\QuotaDesk_96382C0C",out var first);
         if(!first) {MessageBox.Show("대시보드가 이미 실행 중입니다. 작업 표시줄을 확인하세요.","RelayDeck");return;}

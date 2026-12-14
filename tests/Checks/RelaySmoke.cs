@@ -1,0 +1,205 @@
+using RelayDeck;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+// Optional desktop check. Only the test executable is used as the CLI, with temporary test profiles.
+internal static class RelaySmoke
+{
+    [DllImport("kernel32.dll")] static extern bool FreeConsole();
+    static Identity Login(string name)=>new(name+"@example.org","max","test");
+    public static int Run(string mode)
+    {
+        if(mode is not ("switch" or "cancel" or "disabled" or "throttle" or "empty" or "settings"))return 2;
+        var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(root);
+        var opts=new Preferences {AutoSwitch=mode!="disabled",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
+        foreach(var name in new[]{"A","B"})
+        {
+            var profile=new Profile(name,Directory.CreateDirectory(Path.Combine(root,name)).FullName);
+            opts.Profiles.Add(profile);
+            opts.SwitchAccounts.Add(RelayPolicy.Key(profile,Login(name)));
+        }
+        string report=Path.Combine(root,"result.log");
+        Console.WriteLine(report);
+        Console.Out.Flush();
+        FreeConsole(); // Match the WinExe dashboard so its test child owns an independent console.
+        Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_ROOT",root);
+        Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
+        var app=new Application();
+        if(mode=="settings")return SettingsTest(app,opts,report);
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
+        window.Loaded+=async (_,_)=>{
+            string last="";
+            bool opened=false,cancelled=false;
+            try
+            {
+                for(int i=0;i<300;i++)
+                {
+                    await Task.Delay(100);
+                    string text=window.RelayText.Text;
+                    if(text!=last){File.AppendAllText(report,text+"\n");last=text;}
+                    if(!opened && window.Rows.Children.Cast<AccountRow>().All(r=>r.Who!=null && !r.Busy))
+                    {
+                        opened=true;
+                        ((AccountRow)window.Rows.Children[0]).Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    if(mode=="cancel" && !cancelled && text.Contains("초 후"))
+                    {
+                        cancelled=true;
+                        window.CancelRelay.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    bool target=File.Exists(Path.Combine(root,"resumed"));
+                    bool requested=File.Exists(Path.Combine(root,"exit-request"));
+                    if(mode=="switch" && target && requested && opts.Current()?.RunningProfile==opts.Profiles[1].Directory)
+                    {
+                        File.AppendAllText(report,"PASS\n");
+                        app.Shutdown(0);return;
+                    }
+                    if(mode!="switch" && (target || requested))throw new Exception("unexpected switch");
+                    if(mode!="switch" && File.Exists(Path.Combine(root,"ready")) &&
+                        (mode=="disabled" && window.RelayPanel.Visibility==Visibility.Collapsed ||
+                         mode=="cancel" && text.Contains("취소했습니다") ||
+                         mode=="empty" && text.Contains("전환할 계정이 없습니다") ||
+                         mode=="throttle" && text.Contains("소진이 확인되지")))
+                    {
+                        await Task.Delay(600);
+                        if(window.CancelRelay.Visibility==Visibility.Visible || opts.Current()?.Running()!=true)
+                            throw new Exception("source not intact");
+                        File.WriteAllText(Path.Combine(root,"finished"),"");
+                        File.AppendAllText(report,"PASS\n");
+                        app.Shutdown(0);return;
+                    }
+                }
+                throw new TimeoutException();
+            }
+            catch(Exception e) {File.AppendAllText(report,e.ToString());app.Shutdown(1);}
+        };
+        return app.Run(window);
+    }
+
+    static int SettingsTest(Application app,Preferences opts,string report)
+    {
+        opts.Executable="";
+        opts.AutoSwitch=false;
+        opts.SwitchAccounts.Clear();
+        var window=new MainWindow(opts,true,opts.Folder){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
+        window.Preview(opts.Profiles.Select(p=>new Readout(Login(p.Label),[])).ToArray(),DateTimeOffset.Now);
+        static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
+        {
+            if(parent is T t)yield return t;
+            foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+                foreach(var item in Find<T>(child))yield return item;
+        }
+        window.Loaded+=(_,_)=>{
+            try
+            {
+                foreach(bool enabled in new[]{true,false})
+                {
+                    window.Dispatcher.BeginInvoke(new Action(()=>{
+                        var dialog=app.Windows.OfType<Dialog>().Single();
+                        dialog.Opacity=0;
+                        var boxes=Find<CheckBox>(dialog).ToList();
+                        foreach(var box in boxes)
+                        {
+                            if(!enabled && box!=boxes[0])continue;
+                            box.IsChecked=enabled;
+                            box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                        }
+                        dialog.UpdateLayout();
+                        if(enabled)
+                        {
+                            var panel=(FrameworkElement)VisualTreeHelper.GetChild(dialog,0);
+                            var image=new RenderTargetBitmap((int)panel.ActualWidth,(int)panel.ActualHeight,96,96,PixelFormats.Pbgra32);
+                            image.Render(panel);
+                            var png=new PngBitmapEncoder();
+                            png.Frames.Add(BitmapFrame.Create(image));
+                            using var stream=File.Create(Path.Combine(opts.Folder,"settings.png"));
+                            png.Save(stream);
+                        }
+                        Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }),System.Windows.Threading.DispatcherPriority.Loaded);
+                    window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var read=Preferences.Load(opts.Folder);
+                    if(read.AutoSwitch!=enabled || read.SwitchAccounts.Count!=2 ||
+                        (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
+                }
+                File.WriteAllText(report,"PASS\n");app.Shutdown(0);
+            }
+            catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
+        };
+        return app.Run(window);
+    }
+
+    public static int MockCli(string root,string[] args)
+    {
+        string mode=Environment.GetEnvironmentVariable("RELAYDECK_SMOKE_MODE")!;
+        string profile=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")??"";
+        if(args is ["--version"]){Console.WriteLine("2.1.310");return 0;}
+        var name=Path.GetFileName(profile);
+        var login=Login(name);
+        if(args is ["auth","status"])
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new {loggedIn=true,authMethod="claude.ai",configDirectory=profile,
+                subscriptionType=login.Plan,email=login.Email,orgId=login.Organization}));
+            return 0;
+        }
+        if(args.Contains("-p"))
+        {
+            Console.ReadLine();
+            int used=(name=="A" && mode!="throttle") || mode=="empty" ? 100 : 10;
+            Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
+                subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used}}}}}));
+            return 0;
+        }
+        if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
+        if(name=="B")
+        {
+            if(!File.Exists(Path.Combine(root,"exit-request")) || args.Length!=5 || args[0]!="--resume" ||
+               args[1]!=File.ReadAllText(Path.Combine(root,"file")) || args[2]!="--settings" || args[4]!=RelayPolicy.ContinuePrompt)return 4;
+            File.WriteAllText(Path.Combine(root,"resumed"),args[1]);
+            Thread.Sleep(500);
+            return 0;
+        }
+        if(args[0]!="--session-id" || (args.Length==2)!=(mode=="disabled"))return 5;
+        Guid session=Guid.Parse(args[1]);
+        var dir=Directory.CreateDirectory(Path.Combine(profile,"projects","sample"));
+        string path=Path.Combine(dir.FullName,session+".jsonl");
+        File.WriteAllText(Path.Combine(root,"file"),path);
+        void Notify(string name)
+        {
+            if(mode=="disabled")return;
+            using var config=JsonDocument.Parse(args[3]);
+            var hook=config.RootElement.Field("hooks").Field(name)[0].Field("hooks")[0];
+            var start=new ProcessStartInfo(hook.Str("command")){UseShellExecute=false,RedirectStandardInput=true,CreateNoWindow=true};
+            foreach(var arg in hook.Field("args").EnumerateArray())start.ArgumentList.Add(arg.GetString()!);
+            using var sender=Process.Start(start)!;
+            sender.StandardInput.WriteLine(JsonSerializer.Serialize(new {hook_event_name=name,session_id=session,error="rate_limit",prompt_id="001"}));
+            sender.StandardInput.Close();
+            if(!sender.WaitForExit(4000) || sender.ExitCode!=0)throw new Exception("hook failed");
+        }
+        Notify("SessionStart");
+        Notify("UserPromptSubmit");
+        File.WriteAllLines(path,[
+            JsonSerializer.Serialize(new {type="user",sessionId=session}),
+            JsonSerializer.Serialize(new {type="assistant",sessionId=session,uuid=Guid.NewGuid(),isApiErrorMessage=true,error="rate_limit"})]);
+        Notify("StopFailure");
+        File.WriteAllText(Path.Combine(root,"ready"),"");
+        int ctrlD=0;
+        for(int i=0;i<330;i++)
+        {
+            if(File.Exists(Path.Combine(root,"finished")))return 0;
+            while(Console.KeyAvailable)
+            {
+                if(Console.ReadKey(true).KeyChar!='\u0004')return 6;
+                if(++ctrlD==2){ File.WriteAllText(Path.Combine(root,"exit-request"),"");return 0; }
+            }
+            Thread.Sleep(100);
+        }
+        return 7;
+    }
+}

@@ -136,7 +136,7 @@ internal sealed partial class Dialog : Window
         return d.ShowDialog()==true ? result : null;
     }
 
-    public static bool Configure(MainWindow owner, Preferences current, Claude? detected)
+    public static bool Configure(MainWindow owner, Preferences current, Claude? detected, IEnumerable<AccountRow> accounts)
     {
         var d = new Dialog(owner,"대시보드 설정","적용");
         d.body.Children.Add(Caption("한도 초기화 표시"));
@@ -162,6 +162,38 @@ internal sealed partial class Dialog : Window
         foreach (int n in options) selector.Items.Add(n==0?"사용 안 함":n+"분마다");
         selector.SelectedIndex=Array.IndexOf(options,current.Interval);
         d.body.Children.Add(selector);
+        d.body.Children.Add(Caption("공유 세션"));
+        var auto=new CheckBox { Content="한도 소진 시 다른 계정으로 자동 전환",IsChecked=current.AutoSwitch,
+            VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
+        d.body.Children.Add(auto);
+        var panel=new StackPanel();
+        panel.Children.Add(Info("이전 대화와 도구 결과가 다음 계정에 전달되고, 작업 재개 요청이 자동으로 전송됩니다. 공유가 허용된 계정만 선택하세요."));
+        var choices=new List<(CheckBox Box,string Key,string Login)>();
+        foreach(var account in accounts)
+        {
+            var key=RelayPolicy.Key(account.Profile,account.Who);
+            var pick=new CheckBox {
+                Content=Ui.Text(account.Profile.Label+"   "+(account.Who?.Email??"로그인 필요"),13),
+                IsChecked=key!="" && current.SwitchAccounts.Contains(key),
+                IsEnabled=key!="", Padding=new Thickness(5,0,0,0), Margin=new Thickness(0,7,0,0),
+                VerticalContentAlignment=VerticalAlignment.Center
+            };
+            panel.Children.Add(pick);
+            choices.Add((pick,key,account.Who?.Email??""));
+        }
+        var summary=Info("");
+        panel.Children.Add(summary);
+        void UpdateChoices()
+        {
+            panel.Visibility=auto.IsChecked==true ? Visibility.Visible : Visibility.Collapsed;
+            int n=choices.Where(x=>x.Box.IsChecked==true).Select(x=>x.Login).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            summary.Text=n<2 ? "서로 다른 로그인 계정을 2개 이상 선택해야 전환할 수 있습니다." :
+                "계정 "+n+"개 선택 · 적용 후 공유 세션을 실행하고 대시보드를 열어 두세요.";
+        }
+        foreach(var choice in choices)choice.Box.Click+=(_,_)=>UpdateChoices();
+        auto.Click+=(_,_)=>UpdateChoices();
+        UpdateChoices();
+        d.body.Children.Add(panel);
         d.body.Children.Add(Caption("Claude Code 실행 파일"));
         var row=new DockPanel();
         var find=new Button {Content="찾기",Margin=new Thickness(8,0,0,0)};
@@ -185,6 +217,9 @@ internal sealed partial class Dialog : Window
             {d.problem.Text="설치된 claude.exe 파일의 전체 경로를 확인하세요.";return;}
             current.Interval=options[selector.SelectedIndex];
             current.ShowRemainingTime=remaining.IsChecked==true;
+            current.AutoSwitch=auto.IsChecked==true;
+            if(current.AutoSwitch)
+                current.SwitchAccounts=choices.Where(x=>x.Box.IsChecked==true && x.Key.Length!=0).Select(x=>x.Key).ToHashSet();
             current.Executable=custom;
             d.DialogResult=true;
         };
