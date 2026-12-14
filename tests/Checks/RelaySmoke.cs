@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -32,7 +32,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_ROOT",root);
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
-        if(mode=="settings")return SettingsTest(app,opts,report);
+        if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
@@ -85,11 +85,14 @@ internal static class RelaySmoke
         return app.Run(window);
     }
 
-    static int SettingsTest(Application app,Preferences opts,string report)
+    static int SettingsTest(Application app,Preferences opts,string report,string mode)
     {
         opts.Executable="";
-        opts.AutoSwitch=false;
-        opts.SwitchAccounts.Clear();
+        if(mode=="settings")
+        {
+            opts.AutoSwitch=false;
+            opts.SwitchAccounts.Clear();
+        }
         var window=new MainWindow(opts,true,opts.Folder){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Preview(opts.Profiles.Select(p=>new Readout(Login(p.Label),[])).ToArray(),DateTimeOffset.Now);
         static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
@@ -112,6 +115,48 @@ internal static class RelaySmoke
         window.Loaded+=(_,_)=>{
             try
             {
+                if(mode=="rename")
+                {
+                    var row=(AccountRow)window.Rows.Children[1];
+                    var original=row.Profile;
+                    var login=row.Who!;
+                    var session=new Conversation {Folder=opts.Folder,Origin=original.Directory};
+                    opts.Conversations.Add(session);
+                    opts.Selected[opts.Folder]=session.Id;
+                    opts.Save(opts.Folder);
+                    foreach(bool save in new[]{false,true})
+                    {
+                        bool valid=false;
+                        window.Dispatcher.BeginInvoke(new Action(()=>{
+                            var dialog=app.Windows.OfType<Dialog>().Single();
+                            dialog.Opacity=0;
+                            var fields=Find<TextBox>(dialog).ToArray();
+                            valid=fields.Length==2 && fields[0].Text==original.Label && !fields[0].IsReadOnly &&
+                                fields[1].IsReadOnly && fields[1].Text==original.Directory &&
+                                !Find<RadioButton>(dialog).Any();
+                            if(!valid){dialog.DialogResult=false;return;}
+                            fields[0].Text="취소할 이름";
+                            if(!save){dialog.DialogResult=false;return;}
+                            var ok=Find<Button>(dialog).Single(b=>b.IsDefault);
+                            fields[0].Text=opts.Profiles[0].Label.ToLowerInvariant();
+                            ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            valid=dialog.IsVisible && Find<TextBlock>(dialog).Any(t=>t.Text.Contains("이미 사용 중인"));
+                            if(!dialog.IsVisible)return;
+                            fields[0].Text="  두 번째 작업 계정  ";
+                            ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            if(dialog.IsVisible){valid=false;dialog.DialogResult=false;}
+                        }),System.Windows.Threading.DispatcherPriority.Loaded);
+                        window.RenameAccount(row);
+                        var read=Preferences.Load(opts.Folder);
+                        var expected=save ? original with {Label="두 번째 작업 계정"} : original;
+                        if(!valid || row.Profile!=expected || read.Profiles[1]!=expected || row.Who!=login ||
+                           !RelayPolicy.Allowed(read,expected,login) || read.Current()?.Id!=session.Id ||
+                           read.Current()?.Origin!=original.Directory || read.Profiles.Count!=3)
+                            throw new Exception("rename changed account, login or shared session");
+                    }
+                    File.WriteAllText(report,"Rename, cancel, duplicate name, reload and session checks\nPASS\n");
+                    app.Shutdown(0);return;
+                }
                 foreach(LoginMode? choice in new LoginMode?[]{LoginMode.Regular,LoginMode.Private,LoginMode.Regular,null})
                 {
                     bool normalDefault=false,modeVisible=false;

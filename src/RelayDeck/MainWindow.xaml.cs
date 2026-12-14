@@ -96,15 +96,7 @@ public partial class MainWindow : Window
         bool canLogin=ready && cli!=null && !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory);
         Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),canLogin);
         Item("시크릿 창에서 로그인…",async ()=>await SignIn(r,LoginMode.Private),canLogin);
-        Item("이름 및 설정 경로…",()=>{
-            var p=Dialog.Edit(this,settings,r.Profile,out _);
-            if(p==null) return;
-            foreach(var w in watches.Values.Where(w=>w.Profile==r.Profile))w.Profile=p;
-            settings.Profiles[accounts.IndexOf(r)]=p;
-            r.Profile=p;
-            Save();
-            Sessions();
-        });
+        Item("계정 이름 변경…",()=>RenameAccount(r));
         m.Items.Add(new Separator());
         Item("목록에서 제거…",()=>{
             if(MessageBox.Show(this,"‘"+r.Profile.Label+"’ 계정을 목록에서 제거할까요?\n로그인과 대화 기록은 폴더에 남습니다.\n\n"+r.Profile.Directory,
@@ -118,6 +110,17 @@ public partial class MainWindow : Window
             Sessions();
         },ready);
         m.IsOpen=true;
+    }
+
+    internal void RenameAccount(AccountRow row)
+    {
+        var updated=Dialog.Edit(this,settings,row.Profile,out _);
+        if(updated==null)return;
+        foreach(var watch in watches.Values.Where(w=>w.Profile==row.Profile))watch.Profile=updated;
+        settings.Profiles[accounts.IndexOf(row)]=updated;
+        row.Profile=updated;
+        Save();
+        Sessions();
     }
 
     void Save()

@@ -48,7 +48,7 @@ Windows x64와 .NET 10 SDK가 설치된 환경에서 저장소 루트의 PowerSh
 
 기본 검사는 가상 계정과 테스트 대화로 실행합니다. 성공하면 `release\RelayDeck.exe`가 생성됩니다. 화면 검사용 예시 이미지는 `artifacts\render\`에 저장됩니다.
 
-Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `settings`, `switch`(잔여율 우선), `reset`(초기화 우선), `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
+Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `settings`, `rename`(계정 이름 변경), `switch`(잔여율 우선), `reset`(초기화 우선), `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
 
 | 경로 | 내용 |
 | --- | --- |

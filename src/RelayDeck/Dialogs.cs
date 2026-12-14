@@ -78,16 +78,16 @@ internal sealed partial class Dialog : Window
         d.body.Children.Add(label);
         d.body.Children.Add(Info("목록에서 구분하기 쉬운 이름을 입력하세요. 예) 개인, 회사"));
         var link=new CheckBox { Content="기존 Claude Code 설정 폴더 연결 (선택)",Margin=new Thickness(0,20,0,0), IsChecked=false };
-        var row=new DockPanel {Margin=new Thickness(0,10,0,0),Visibility=Visibility.Collapsed};
-        var browse=new Button {Content="찾기", Margin=new Thickness(8,0,0,0)};
-        DockPanel.SetDock(browse,Dock.Right);
-        row.Children.Add(browse);
         var path=Input(old?.Directory ?? Preferences.DefaultConfig);
-        row.Children.Add(path);
         var privateWindow=new RadioButton {Content="시크릿 창",GroupName="LoginWindow",
             VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0)};
         if(old==null)
         {
+            var row=new DockPanel {Margin=new Thickness(0,10,0,0),Visibility=Visibility.Collapsed};
+            var browse=new Button {Content="찾기", Margin=new Thickness(8,0,0,0)};
+            DockPanel.SetDock(browse,Dock.Right);
+            row.Children.Add(browse);
+            row.Children.Add(path);
             var login=new StackPanel();
             login.Children.Add(Caption("로그인 창"));
             var modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
@@ -141,13 +141,19 @@ internal sealed partial class Dialog : Window
                 if(name=="" || name.Any(char.IsControl)) {d.problem.Text="계정 이름을 입력하세요."; return;}
                 if(pref.Profiles.Any(p=>p!=old && string.Equals(name,p.Label,StringComparison.OrdinalIgnoreCase)))
                     {d.problem.Text="이미 사용 중인 계정 이름입니다.";return;}
-                string dir=old?.Directory ?? (link.IsChecked==true ? path.Text.Trim().Trim('"') : owner.NewProfileDirectory());
-                if(old==null && link.IsChecked==true && (!Path.IsPathFullyQualified(dir) || !Directory.Exists(dir)))
+                if(old!=null)
+                {
+                    result=old with {Label=name};
+                    d.DialogResult=true;
+                    return;
+                }
+                string dir=link.IsChecked==true ? path.Text.Trim().Trim('"') : owner.NewProfileDirectory();
+                if(link.IsChecked==true && (!Path.IsPathFullyQualified(dir) || !Directory.Exists(dir)))
                     {d.problem.Text="기존 설정 폴더의 전체 경로를 선택하세요.";return;}
                 dir=Preferences.Normalize(dir);
-                if(pref.Profiles.Any(p=>p!=old && Preferences.Same(p.Directory,dir)))
+                if(pref.Profiles.Any(p=>Preferences.Same(p.Directory,dir)))
                     {d.problem.Text="이미 연결된 설정 폴더입니다.";return;}
-                if(old==null && link.IsChecked!=true) Directory.CreateDirectory(dir);
+                if(link.IsChecked!=true) Directory.CreateDirectory(dir);
                 result=new(name,dir);
                 d.DialogResult=true;
             }
