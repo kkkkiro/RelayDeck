@@ -77,14 +77,15 @@ internal sealed partial class Dialog : Window
         d.body.Children.Add(Caption("계정 이름"));
         d.body.Children.Add(label);
         d.body.Children.Add(Info("목록에서 구분하기 쉬운 이름을 입력하세요. 예) 개인, 회사"));
-        var link=new CheckBox { Content="기존 Claude Code 설정 폴더 연결",Margin=new Thickness(0,20,0,0), IsChecked=false };
+        var link=new CheckBox { Content="기존 Claude Code 설정 폴더 연결 (선택)",Margin=new Thickness(0,20,0,0), IsChecked=false };
         var row=new DockPanel {Margin=new Thickness(0,10,0,0),Visibility=Visibility.Collapsed};
         var browse=new Button {Content="찾기", Margin=new Thickness(8,0,0,0)};
         DockPanel.SetDock(browse,Dock.Right);
         row.Children.Add(browse);
         var path=Input(old?.Directory ?? Preferences.DefaultConfig);
         row.Children.Add(path);
-        var note=Info("새 설정 폴더를 만들고 Claude 공식 로그인 창을 엽니다. 비밀번호나 인증 코드를 이 앱에 입력할 필요가 없습니다.");
+        const string loginNote="기존 계정은 로그인 상태로 유지됩니다. 새 시크릿 창에서 추가할 계정으로 Claude에 로그인하세요.";
+        var note=Info(loginNote);
         if(old==null)
         {
             d.body.Children.Add(link);
@@ -98,7 +99,7 @@ internal sealed partial class Dialog : Window
             link.Unchecked+=(_,_)=>{
                 row.Visibility=Visibility.Collapsed;
                 d.accept.Content="추가 후 로그인";
-                note.Text="계정마다 별도 폴더를 사용합니다. Claude 공식 로그인 창에서 인증하세요.";
+                note.Text=loginNote;
             };
             browse.Click+=(_,_)=>{
                 var dir=Browse(d,path.Text,"기존 Claude Code 계정 설정 폴더 선택");

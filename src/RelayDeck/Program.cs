@@ -7,6 +7,7 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if(PrivateLogin.ForwardIfRequested(args))return;
         if(args is ["--relay-event",var channel])
         {
             RelaySignal.Forward(channel,Console.OpenStandardInput()).GetAwaiter().GetResult();

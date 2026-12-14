@@ -253,8 +253,14 @@ public partial class MainWindow : Window
         try
         {
             if(!Directory.Exists(r.Profile.Directory)) { Warn("계정 설정 폴더를 찾지 못했습니다.");return; }
-            using var login=cli.Login(r.Profile);
-            await login.WaitForExitAsync(closed.Token);
+            var browser=PrivateBrowser.Resolve();
+            if(browser==null)
+            {
+                Warn("시크릿 창을 열 수 있는 Chrome 또는 Edge를 찾지 못했습니다. 브라우저 설치와 비공개 모드 사용 가능 여부를 확인하세요.");
+                return;
+            }
+            await cli.Login(r.Profile,browser.Open,
+                ()=>Warn("시크릿 창을 열지 못했습니다. 로그인 터미널에 표시된 주소를 새 시크릿 창에 붙여 넣어 주세요."),closed.Token);
         }
         catch(OperationCanceledException) { return; }
         catch { Warn("로그인 창을 열지 못했습니다. 설정에서 Claude Code 경로를 확인하세요."); }

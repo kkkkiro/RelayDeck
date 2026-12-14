@@ -98,9 +98,32 @@ internal static class RelaySmoke
             foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
                 foreach(var item in Find<T>(child))yield return item;
         }
+        void Capture(Dialog dialog,string name)
+        {
+            dialog.UpdateLayout();
+            var panel=(FrameworkElement)VisualTreeHelper.GetChild(dialog,0);
+            var image=new RenderTargetBitmap((int)panel.ActualWidth,(int)panel.ActualHeight,96,96,PixelFormats.Pbgra32);
+            image.Render(panel);
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(image));
+            using var stream=File.Create(Path.Combine(opts.Folder,name));
+            png.Save(stream);
+        }
         window.Loaded+=(_,_)=>{
             try
             {
+                bool privateDefault=false;
+                window.Dispatcher.BeginInvoke(new Action(()=>{
+                    var dialog=app.Windows.OfType<Dialog>().Single();
+                    dialog.Opacity=0;
+                    Find<TextBox>(dialog).First().Text="두 번째 계정";
+                    privateDefault=Find<CheckBox>(dialog).Single().IsChecked==false &&
+                        Find<TextBlock>(dialog).Any(t=>t.Text.Contains("시크릿 창"));
+                    Capture(dialog,"add-account.png");
+                    dialog.DialogResult=false;
+                }),System.Windows.Threading.DispatcherPriority.Loaded);
+                window.Add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(!privateDefault)throw new Exception("private login not offered by default");
                 foreach(var (enabled,soonest) in new[]{(true,true),(false,true),(true,false)})
                 {
                     bool restored=false;
@@ -117,17 +140,7 @@ internal static class RelaySmoke
                             box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                         }
                         if(enabled && restored)priority[soonest ? 1 : 0].IsChecked=true;
-                        dialog.UpdateLayout();
-                        if(enabled && soonest)
-                        {
-                            var panel=(FrameworkElement)VisualTreeHelper.GetChild(dialog,0);
-                            var image=new RenderTargetBitmap((int)panel.ActualWidth,(int)panel.ActualHeight,96,96,PixelFormats.Pbgra32);
-                            image.Render(panel);
-                            var png=new PngBitmapEncoder();
-                            png.Frames.Add(BitmapFrame.Create(image));
-                            using var stream=File.Create(Path.Combine(opts.Folder,"settings.png"));
-                            png.Save(stream);
-                        }
+                        if(enabled && soonest)Capture(dialog,"settings.png");
                         Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }),System.Windows.Threading.DispatcherPriority.Loaded);
                     window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

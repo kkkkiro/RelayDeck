@@ -146,11 +146,11 @@ internal sealed record Claude(string Exe, string? Script = null)
         catch (Exception) when (!token.IsCancellationRequested) { return new(auth?.User, [], "조회 실패 · CLI와 네트워크를 확인하세요."); }
     }
 
-    public Process Login(Profile p)
+    public Task Login(Profile p,Action<string> open,Action failed,CancellationToken token)
     {
         string cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
-        return Process.Start(Options(p, cwd, false, "auth", "login")) ?? throw new IOException();
+        return PrivateLogin.Run(Options(p,cwd,false,"auth","login"),open,failed,token);
     }
 
     public Process Open(Profile p, string folder, params string[] arguments)
