@@ -54,6 +54,7 @@ internal static class Program
                 }
                 else if(args is ["auth","login"])
                 {
+                    if(!Console.IsOutputRedirected || !Console.IsErrorRedirected)return 5;
                     var browser=Environment.GetEnvironmentVariable("BROWSER");
                     if(browser!=Environment.ProcessPath || !Guid.TryParse(Environment.GetEnvironmentVariable(BrowserLogin.Channel),out _))return 2;
                     File.WriteAllLines(stamp,[Environment.CurrentDirectory,string.Join(' ',args),Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")??"clean"]);
@@ -68,6 +69,11 @@ internal static class Program
                     var request=Console.ReadLine() ?? "";
                     if(request.Contains("get_usage") && request.Contains("control_request") && !request.Contains("prompt") && args.Contains("--safe-mode") && args.Contains("--no-session-persistence"))
                         Console.WriteLine("""{"type":"control_response","response":{"request_id":"dashboard","subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":42,"resets_at":"2030-01-01T03:25:00Z"}]}}}}""");
+                }
+                else if(args is ["--desktop"])
+                {
+                    File.WriteAllText(stamp,"desktop rejected");
+                    return 1;
                 }
                 else File.WriteAllLines(stamp,[Environment.CurrentDirectory,string.Join(' ',args),Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")??"clean"]);
                 return 0;
@@ -100,7 +106,7 @@ internal static class Program
         var b=new Profile("b",Path.Combine(root,"B"));
         var work=Path.Combine(root,"프로젝트 (dev) & 폴더");
         foreach(var p in new[]{a.Directory,b.Directory,work}) Directory.CreateDirectory(p);
-        var cli=new Claude(Environment.ProcessPath!){QueryFolder=Path.Combine(root,"query")};
+        var cli=new Claude(Environment.ProcessPath!){QueryFolder=Path.Combine(root,"query"),TerminalStyle=System.Diagnostics.ProcessWindowStyle.Hidden};
         string stampA=Path.Combine(a.Directory,"probe.txt"),stampB=Path.Combine(b.Directory,"probe.txt");
         if(File.Exists(stampA))File.Delete(stampA);
         if(File.Exists(stampB))File.Delete(stampB);
@@ -191,6 +197,21 @@ internal static class Program
             await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert(File.ReadAllLines(stampB)[1]=="--resume "+transcript,"account B receives exact A transcript path");
             Assert(File.ReadAllLines(transcript).Length==2,"launcher leaves history intact");
+            bool rejected=false;
+            try {await cli.OpenDesktop(b,work,null,CancellationToken.None);}
+            catch(InvalidOperationException e){rejected=e.Message.Contains("Claude Desktop");}
+            Assert(rejected && File.ReadAllText(stampB)=="desktop rejected","Desktop failure reported without a terminal fallback");
+            session.ValidateDesktopResume(a);
+            var collision=Directory.CreateDirectory(Path.Combine(b.Directory,"projects",encoded));
+            File.Copy(transcript,Path.Combine(collision.FullName,Path.GetFileName(transcript)));
+            bool conflicting=false;
+            try {session.ValidateDesktopResume(b);}catch(InvalidOperationException){conflicting=true;}
+            Assert(conflicting,"Desktop refuses a different file with the same ID");
+            var other=Directory.CreateDirectory(Path.Combine(a.Directory,"projects","other"));
+            File.Copy(transcript,Path.Combine(other.FullName,Path.GetFileName(transcript)));
+            bool ambiguous=false;
+            try {session.ValidateDesktopResume(a);}catch(InvalidOperationException){ambiguous=true;}
+            Assert(ambiguous,"Desktop refuses an ambiguous session ID");
             session.FileName=Path.Combine(b.Directory,session.Id+".jsonl");
             bool missing=false;
             try {session.Arguments(false);} catch(FileNotFoundException){missing=true;}
@@ -255,6 +276,7 @@ internal static class Program
         Assert(!again.ShowRemainingTime,"calendar mode survives restart");
         var legacy=System.Text.Json.JsonSerializer.Deserialize<Preferences>("{}")!;
         Assert(legacy.ShowRemainingTime,"countdown defaults on for older settings");
+        Assert(!legacy.TerminalMode && !again.TerminalMode,"new and legacy settings default to Desktop");
         Assert(!legacy.PreferSoonestReset,"existing settings keep remaining percentage priority");
         var local=new DateTimeOffset(2026,12,14,23,45,0,TimeSpan.FromHours(9));
         var deadline=new WindowLimit("model","Fable",35,local.AddDays(4).AddHours(3).ToUniversalTime());
@@ -307,6 +329,8 @@ internal static class Program
         p.SwitchAccounts=[RelayPolicy.Key(a,owner),RelayPolicy.Key(b,second),RelayPolicy.Key(c,third)];
         Assert(!RelayPolicy.Allowed(p,a,owner),"disabled switch overrides opt-ins");
         p.AutoSwitch=true;
+        Assert(!RelayPolicy.Allowed(p,a,owner),"saved auto switch cannot start terminals in Desktop mode");
+        p.TerminalMode=true;
         p.Save(dir);
         p=Preferences.Load(dir);
         Assert(RelayPolicy.Allowed(p,b,second) && !File.ReadAllText(Path.Combine(dir,"dashboard.json")).Contains("@example.com"),"participation persists without emails");

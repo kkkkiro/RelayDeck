@@ -20,7 +20,7 @@ internal static class RelayPolicy
     }
 
     public static bool Allowed(Preferences p, Profile profile, Identity? user) =>
-        p.AutoSwitch && p.Share && Key(profile,user) is {Length:64} key &&
+        p.TerminalMode && p.AutoSwitch && p.Share && Key(profile,user) is {Length:64} key &&
         p.SwitchAccounts.Contains(key) && p.Profiles.Contains(profile);
 
     static bool Common(WindowLimit window) => window.Key is "session" or "week";

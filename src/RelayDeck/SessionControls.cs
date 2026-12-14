@@ -9,12 +9,14 @@ internal sealed partial class Dialog
     public static Conversation? Attach(MainWindow owner,Preferences settings)
     {
         var d=new Dialog(owner,"기존 세션 연결","이 대화 연결");
-        d.body.Children.Add(Info("먼저 원래 터미널에서 /exit로 종료하세요. 연결한 대화는 다음에 실행하는 계정의 Claude Code가 원본에 이어서 기록합니다."));
+        d.body.Children.Add(Info(settings.TerminalMode ?
+            "먼저 원래 터미널에서 /exit로 종료하세요. 다음 계정이 원본에 이어서 기록합니다." :
+            "다른 창에서 열려 있는 대화는 먼저 닫아 주세요. 선택한 대화를 Desktop에 로그인된 계정으로 이어갑니다."));
         d.body.Children.Add(Caption("대화를 시작한 계정"));
         var account=new ComboBox { Height=34,Padding=new Thickness(8,5,8,5), ItemsSource=settings.Profiles,DisplayMemberPath="Label" };
         d.body.Children.Add(account);
         d.body.Children.Add(Caption("최근 세션"));
-        var all=new CheckBox {Content="모든 작업 폴더에서 보기",IsChecked=!Directory.Exists(settings.Folder) ||
+        var all=new CheckBox {Content="모든 작업 폴더에서 보기",IsChecked=!settings.TerminalMode || !Directory.Exists(settings.Folder) ||
             settings.Folder.Equals(Path.Combine(Preferences.Root,"Workspace"),StringComparison.OrdinalIgnoreCase),
             Margin=new Thickness(0,1,0,8)};
         d.body.Children.Add(all);
@@ -186,7 +188,7 @@ public partial class MainWindow
         ConnectSession.IsEnabled=!opening && accounts.Count!=0;
         SessionList.IsEnabled=!opening && settings.Share && settings.Folder.Length>0;
         SessionList.Items.Clear();
-        SessionList.Items.Add(new ComboBoxItem {Content=settings.Share ? "＋  새 공유 대화 시작" : "계정별 새 대화"});
+        SessionList.Items.Add(new ComboBoxItem {Content=settings.Share ? "＋  새 공유 대화 시작" : settings.TerminalMode ? "계정별 새 대화" : "Desktop 새 대화"});
         SessionList.SelectedIndex=0;
         if(settings.Folder.Length>0)
         {
@@ -198,17 +200,20 @@ public partial class MainWindow
                 if(current==s)SessionList.SelectedItem=item;
             }
         }
-        SessionList.ToolTip=current==null?"실행할 계정을 선택하면 새 대화가 시작됩니다.":"세션 "+current.Id+"\n"+current.FileName;
+        SessionList.ToolTip=current!=null ? "세션 "+current.Id+"\n"+current.FileName :
+            settings.TerminalMode ? "실행할 계정을 선택하면 새 대화가 시작됩니다." : "‘앱 열기’를 누르면 Desktop에서 새 대화를 시작합니다.";
         var source=settings.Profiles.FirstOrDefault(p=>p.Directory==(running ? current?.RunningProfile : current?.Origin))?.Label;
         string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
-        SessionHint.Text=!settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
+        SessionHint.Text=!settings.Share ? settings.TerminalMode ? "각 계정에서 독립적인 새 대화를 시작합니다." : "Claude Desktop에서 새 대화를 시작합니다." :
             outside!=null ? "다른 창에서 이 대화가 열려 있습니다. 해당 창을 닫으면 이어갈 수 있습니다." :
-            running ? label+"사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." :
+            running ? label+(settings.TerminalMode ? "사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." : "사용 중 · 이 대화를 연 창을 닫으면 이어갈 수 있습니다.") :
+            !settings.TerminalMode ? current==null ? "‘기존 세션 연결’에서 모든 작업 폴더의 대화를 찾을 수 있습니다." : "‘이어서’를 누르면 선택한 대화가 Claude Desktop에서 열립니다." :
             current==null ? "Claude Code에서 /resume → Ctrl+A로 모든 프로젝트의 대화 보기" :
             label+"대화가 선택한 계정에 전달됩니다.";
         SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");
         foreach(var row in accounts)
         {
+            row.TerminalMode=settings.TerminalMode;
             row.SessionBusy=opening || running;
             row.Resume=current!=null;
         }
@@ -275,13 +280,19 @@ public partial class MainWindow
         if(!LinksCurrent() || (settings.Share && (changed || Now>=nextLinkCheck)))_=SyncLinks();
         _=ScanActivity();
     }
-    void StartTerminal(AccountRow row)
+    async Task StartSession(AccountRow row)
     {
         var existing=settings.Current();
         if(existing!=null && InTransfer(existing))throw new InvalidOperationException("자동 전환이 진행 중입니다.");
         if(existing!=null && (Outside(existing)!=null ||
             SessionActivity.Discover(settings.Profiles).Any(s=>s.SessionId==existing.Id)))
             throw new InvalidOperationException("다른 창에서 이 대화가 열려 있습니다. 먼저 해당 대화를 닫아 주세요.");
+        if(!settings.TerminalMode)
+        {
+            if(existing!=null)existing.ValidateDesktopResume(row.Profile);
+            await cli!.OpenDesktop(row.Profile,settings.Folder,existing?.Id,closed.Token);
+            return;
+        }
         Conversation? session=null;
         string[] args=[];
         if(settings.Share)

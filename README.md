@@ -1,6 +1,6 @@
 # RelayDeck
 
-여러 Claude Code 계정의 **실행 상태, 잔여 한도와 초기화까지 남은 시간**을 한 화면에서 확인하고, 원하는 계정으로 작업 폴더를 열 수 있는 Windows 앱입니다. 한도 소진으로 작업이 중단되면 다른 계정에서 같은 대화를 이어가도록 설정할 수 있습니다.
+여러 Claude Code 계정의 **실행 상태, 잔여 한도와 초기화까지 남은 시간**을 확인하고 로컬 세션을 공유하는 Windows 앱입니다. 기본 실행 방식은 **Claude Desktop**입니다. 설정에서 터미널을 선택하면 계정별 실행과 한도 소진 시 자동 전환도 사용할 수 있습니다.
 
 [Windows x64 실행 파일 받기](https://github.com/kkkkiro/RelayDeck/releases/latest/download/RelayDeck.exe) · [릴리스 내역](https://github.com/kkkkiro/RelayDeck/releases) · [사용 설명서](docs/guide.md)
 
@@ -8,11 +8,13 @@
 
 ## 시작하기
 
-Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10)이 필요합니다.
+Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10)이 필요합니다. 기본 실행 방식에는 [Claude Desktop과 Claude Code 2.1.285 이상](https://code.claude.com/docs/en/desktop)이 필요합니다.
 
 1. `RelayDeck.exe`를 실행합니다. 기본 Claude Code 설정 폴더가 있으면 자동으로 연결됩니다.
 2. **계정 추가**에서 표시 이름을 입력하고 **추가 후 로그인**을 누릅니다. 기본값은 **일반 창 (Chrome 우선)**입니다. Claude 로그인 화면에서 **Google로 계속하기**를 누르면 브라우저에 로그인한 Google 계정을 선택할 수 있습니다.
-3. **세션 공유**를 켜면 등록한 계정의 기존 대화가 연결됩니다. 새 작업은 프로젝트 폴더를 정해 **실행**하고, 진행하던 공유 대화는 다른 계정에서 **이어서**를 누르세요.
+3. **세션 공유**를 켜면 모든 작업 폴더의 기존 로컬 대화가 연결됩니다. 새 작업은 프로젝트 폴더를 정하고 **앱 열기**를 누르세요. **기존 세션 연결 → 대화 선택 → 이어서**로 기존 대화를 열 수 있습니다.
+
+**Desktop에서는 앱에 로그인된 계정을 사용합니다.** 행을 선택하면 해당 프로필을 통해 Desktop에 작업 폴더나 세션 ID를 전달합니다. Desktop 로그인은 바뀌지 않습니다. 선택한 행의 계정으로 실행하려면 **설정 → 실행 방식 → 터미널 → 적용**을 선택하세요.
 
 Chrome에 이미 Claude가 로그인되어 있으면 계정 선택을 건너뛸 수 있습니다. 기존 로그인을 유지한 채 다른 계정을 추가하려면 **시크릿 창**을 선택하세요. 이미 등록한 행에서는 **••• → 시크릿 창에서 로그인**을 사용하세요. 시크릿 창은 이번 로그인에만 적용됩니다. [계정 추가 화면과 사용법](docs/guide.md#시작하기)
 
@@ -24,13 +26,13 @@ Claude Code가 열려 있는 계정은 상단에 이름이 표시되고 표에�
 
 ## 계정을 바꿔 같은 대화 이어가기
 
-**세션 공유**를 켜면 같은 NTFS 볼륨에 있는 계정들의 로컬 대화 파일을 하드 링크로 연결합니다. 어떤 계정으로 실행해도 Claude Code에서 `/resume`으로 현재 프로젝트의 대화를 볼 수 있습니다. 목록에서 **Ctrl+A**를 누르면 모든 프로젝트가 표시됩니다. [Claude Code 세션 관리](https://code.claude.com/docs/en/sessions)
+**세션 공유**를 켜면 같은 NTFS 볼륨에 있는 계정들의 로컬 대화 파일을 하드 링크로 연결합니다. Desktop의 **기존 세션 연결** 창은 모든 작업 폴더를 기본으로 조회합니다. 터미널에서는 `/resume` 목록에서 **Ctrl+A**를 눌러 모든 프로젝트를 볼 수 있습니다. [Claude Code 세션 관리](https://code.claude.com/docs/en/sessions)
 
-작업 폴더마다 선택한 대화를 기억합니다. 기존 터미널에서 `/exit`로 종료한 뒤 다른 계정의 **이어서**를 누르세요. 기존 대화의 자동 전환을 설정하려면 **기존 세션 연결**로 등록한 다음 실행하세요. [연결 및 해제 방법](docs/guide.md#같은-세션을-다른-계정에서-이어가기)
+작업 폴더마다 선택한 대화를 기억합니다. 열려 있는 세션은 기존 창에서 먼저 닫으세요. 터미널 모드에서 다른 계정으로 전환하려면 기존 터미널에서 `/exit`로 종료한 뒤 해당 계정의 **이어서**를 누르세요. [연결 및 해제 방법](docs/guide.md#같은-세션을-다른-계정에서-이어가기)
 
 **연결된 대화는 하나의 파일입니다.** 한 계정으로 이어 쓴 내용이 다른 계정에도 보입니다. 로그인, 설정과 프로젝트 메모리는 각각 유지됩니다.
 
-**자동 전환은 기본으로 꺼져 있습니다.** 사용하려면 **설정 → 공유 세션 → 한도 소진 시 다른 계정으로 자동 전환**을 켜세요. 참여할 로그인 계정을 2개 이상 선택하고 **적용**을 누른 뒤 대시보드에서 공유 세션을 실행하세요. 대시보드는 열어 두세요.
+자동 전환은 터미널 모드에서만 작동합니다. **설정 → 실행 방식 → 터미널**을 선택하고 **공유 세션 → 한도 소진 시 다른 계정으로 자동 전환**을 켜세요. 로그인한 계정을 2개 이상 선택하고 **적용**을 누른 뒤 공유 세션을 실행하세요. 대시보드는 열어 두세요.
 
 **전환 우선순위**에서 **잔여율이 높은 순**(기본값) 또는 **초기화가 빠른 순**을 선택할 수 있습니다. 초기화가 빠른 순은 사용 가능한 계정 중 다음 초기화까지 남은 시간이 가장 짧은 계정을 선택합니다. [두 방식의 비교와 예시](docs/guide.md#전환-우선순위)
 
@@ -54,7 +56,7 @@ Windows x64와 .NET 10 SDK가 설치된 환경에서 저장소 루트의 PowerSh
 
 기본 검사는 가상 계정과 테스트 대화로 실행합니다. 성공하면 `release\RelayDeck.exe`가 생성됩니다. 화면 검사용 예시 이미지는 `artifacts\render\`에 저장됩니다.
 
-Windows 대화형 환경에서는 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke links`를 실행해 연결, 해제, 기존 대화 재개를 확인합니다. 마지막 인수는 `links`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 임시 프로필을 사용하며 검사 결과는 `artifacts\Checks` 아래 `result.log`에 기록합니다.
+Windows 대화형 환경에서 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke desktop`으로 창 없는 Desktop 호출과 세션 ID 전달을 확인합니다. 마지막 인수는 `desktop`, `links`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 검사에는 임시 프로필과 모의 실행 파일을 사용합니다. 결과는 `artifacts\Checks` 아래 `result.log`에 기록합니다.
 
 | 경로 | 내용 |
 | --- | --- |

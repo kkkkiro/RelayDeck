@@ -10,6 +10,7 @@ internal sealed class Preferences
     public string Executable { get; set; } = "";
     public int Interval { get; set; } = 5;
     public bool ShowRemainingTime { get; set; } = true;
+    public bool TerminalMode { get; set; }
     public bool AutoSwitch { get; set; }
     public bool PreferSoonestReset { get; set; }
     public HashSet<string> SwitchAccounts { get; set; } = [];

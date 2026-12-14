@@ -17,6 +17,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly DispatcherTimer sessionClock = new() { Interval = TimeSpan.FromSeconds(1.5) };
     Claude? cli;
+    internal System.Diagnostics.ProcessWindowStyle TerminalStyle { get; init; }
     int active;
     bool updating;
     DateTimeOffset? last;
@@ -65,7 +66,7 @@ public partial class MainWindow : Window
 
     void Fit(bool initial)
     {
-        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(settings.AutoSwitch?40:0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
+        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(!settings.TerminalMode||settings.AutoSwitch?40:0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
         if(WindowState==WindowState.Normal && (initial||Height<desired))
         {
             Height=desired;
@@ -184,7 +185,7 @@ public partial class MainWindow : Window
         updating=true;
         UpdateLabels(Now);
         cli=Claude.Resolve(settings.Executable);
-        if(cli!=null)cli=cli with {QueryFolder=Path.Combine(storageRoot,"Query")};
+        if(cli!=null)cli=cli with {QueryFolder=Path.Combine(storageRoot,"Query"),TerminalStyle=TerminalStyle};
         string version="";
         if(cli!=null)
         {
@@ -266,7 +267,7 @@ public partial class MainWindow : Window
                 return;
             }
             await cli.Login(r.Profile,browser.Open,
-                ()=>Warn($"{window}을 열지 못했습니다. 로그인 터미널에 표시된 주소를 브라우저의 {window}에 붙여 넣어 주세요."),closed.Token);
+                ()=>Warn($"{window}에서 로그인을 완료하지 못했습니다. 브라우저와 Claude Code를 확인하고 다시 로그인하세요."),closed.Token);
         }
         catch(OperationCanceledException) { return; }
         catch { Warn("로그인 창을 열지 못했습니다. 설정에서 Claude Code 경로를 확인하세요."); }
@@ -303,7 +304,7 @@ public partial class MainWindow : Window
                 await Fetch(r);
                 return;
             }
-            StartTerminal(r);
+            await StartSession(r);
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException)
@@ -325,7 +326,7 @@ public partial class MainWindow : Window
         string previousPath=settings.Executable;
         int previousInterval=settings.Interval;
         if(!Dialog.Configure(this,settings,cli,accounts)) return;
-        if(previousPath!=settings.Executable || !settings.AutoSwitch)DisarmAll();
+        if(previousPath!=settings.Executable || !settings.TerminalMode || !settings.AutoSwitch)DisarmAll();
         else CancelTransfers();
         relayMessage="";
         Save();

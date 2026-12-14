@@ -56,6 +56,7 @@ internal sealed class AccountRow : Border
     public bool Busy { get; set; }
     public bool SigningIn { get; set; }
     public bool Launching { get; set; }
+    public bool TerminalMode { get; set; }
     public bool SessionBusy { get; set; }
     public bool OwnsSession { get; set; }
     public SessionActivity Activity { get; set; }
@@ -207,10 +208,11 @@ internal sealed class AccountRow : Border
             launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
                 Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
         string action=SigningIn ? "인증 중" : login ? "로그인" : Launching ? "준비 중" :
-            OwnsSession ? "실행 중" : Resume ? "이어서" : Activity.Total>0 ? "새 창" : "실행";
+            OwnsSession ? "실행 중" : Resume ? "이어서" : !TerminalMode ? "앱 열기" : Activity.Total>0 ? "새 창" : "실행";
         launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ? "현재 대화를 연 창을 먼저 닫거나 다른 세션을 선택하세요." :
+            !TerminalMode ? Profile.Label+" · Claude Desktop에서 "+(Resume ? "선택한 대화 이어가기" : "새 대화 열기")+" (앱 로그인 유지)" :
             Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 Claude Code 새 창 열기");
         Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
         More.IsEnabled = !SigningIn && !Launching;

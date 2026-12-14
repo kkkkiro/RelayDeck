@@ -8,6 +8,7 @@ internal sealed record Readout(Identity? User, List<WindowLimit> Limits, string?
 internal sealed record Claude(string Exe, string? Script = null)
 {
     internal string QueryFolder { get; init; } = Path.Combine(Preferences.Root,"Query");
+    internal ProcessWindowStyle TerminalStyle { get; init; } = ProcessWindowStyle.Normal;
     // No prompts, no tools, no transcript scanning. The CLI owns sign-in and network access.
     const string UsageRequest = """{"type":"control_request","request_id":"dashboard","request":{"subtype":"get_usage","skip_behaviors":true}}""";
     static readonly string[] UsageOptions = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -57,6 +58,7 @@ internal sealed record Claude(string Exe, string? Script = null)
     {
         var p = new ProcessStartInfo(Exe) {
             UseShellExecute = false, WorkingDirectory = folder, CreateNoWindow = background,
+            WindowStyle = background ? ProcessWindowStyle.Hidden : TerminalStyle,
             RedirectStandardOutput = background, RedirectStandardError = background, RedirectStandardInput = background
         };
         if (Script != null) p.ArgumentList.Add(Script);
@@ -76,13 +78,41 @@ internal sealed record Claude(string Exe, string? Script = null)
         return p;
     }
 
-    // Only terminate a child we started specifically for a read. Login and coding terminals keep running.
+    // The Desktop helper hands control to the app and exits. It never owns a coding session.
+    public async Task OpenDesktop(Profile profile,string folder,Guid? session,CancellationToken token)
+    {
+        if(!Directory.Exists(folder) || !Directory.Exists(profile.Directory))throw new DirectoryNotFoundException();
+        string[] args=session is Guid id ? ["--desktop","--resume",id.ToString("D")] : ["--desktop"];
+        // Claude rejects --desktop when stdout is redirected. CREATE_NO_WINDOW gives the
+        // console executable its own invisible console, with no pipes or interactive shell.
+        var start=Options(profile,folder,false,args);
+        start.CreateNoWindow=true;
+        start.WindowStyle=ProcessWindowStyle.Hidden;
+        start.Environment["DISABLE_AUTOUPDATER"]="1";
+        start.Environment["DISABLE_TELEMETRY"]="1";
+        start.Environment["DISABLE_ERROR_REPORTING"]="1";
+        token.ThrowIfCancellationRequested();
+        using var helper=Process.Start(start) ?? throw new IOException();
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(22));
+        try { await helper.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+        catch(OperationCanceledException)
+        {
+            // Never terminate the Desktop app, even if the launcher times out.
+            try { if(!helper.HasExited)helper.Kill(); } catch(InvalidOperationException){} catch(System.ComponentModel.Win32Exception){}
+            token.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("Claude Desktop의 응답이 늦습니다. 앱에서 작업이 열렸는지 확인하세요.");
+        }
+        if(helper.ExitCode!=0)
+            throw new InvalidOperationException("Claude Desktop을 열지 못했습니다. 앱 설치와 로그인, Claude Code 2.1.285 이상 여부를 확인하세요. 기존 대화가 열려 있으면 먼저 닫아 주세요.");
+    }
+
     async Task<string> Read(Profile? profile, string? stdin, string[] args, CancellationToken token)
     {
         var cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
         token.ThrowIfCancellationRequested();
-        using var process = new Process { StartInfo = Options(profile, cwd, true, args) };
+        using var process = new Process { StartInfo = Options(profile,cwd,true,args) };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         cts.CancelAfter(TimeSpan.FromSeconds(22));
         if (!process.Start()) throw new IOException("CLI 시작 실패");
@@ -150,7 +180,7 @@ internal sealed record Claude(string Exe, string? Script = null)
     {
         string cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
-        return BrowserLogin.Run(Options(p,cwd,false,"auth","login"),open,failed,token);
+        return BrowserLogin.Run(Options(p,cwd,true,"auth","login"),open,failed,token);
     }
 
     public Process Open(Profile p, string folder, params string[] arguments)

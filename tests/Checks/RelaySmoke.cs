@@ -11,13 +11,14 @@ using System.Windows.Media.Imaging;
 internal static class RelaySmoke
 {
     [DllImport("kernel32.dll")] static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external" or "links"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external" or "links" or "desktop"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
-        var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
+        var opts=new Preferences {TerminalMode=mode!="desktop",AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
         if(mode=="independent")opts.Share=false;
         bool expectSwitch=mode is "switch" or "reset";
         foreach(var name in new[]{"A","B","C"})
@@ -34,8 +35,8 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
-        if(mode=="links")return SharedFilesTest(app,opts,root,report);
-        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
+        if(mode is "links" or "desktop")return SharedFilesTest(app,opts,root,report);
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,TerminalStyle=ProcessWindowStyle.Hidden};
         window.Loaded+=async (_,_)=>{
             string last="";
             bool opened=false,cancelled=false,closing=false;
@@ -132,14 +133,14 @@ internal static class RelaySmoke
 
     static int SharedFilesTest(Application app,Preferences opts,string root,string report)
     {
-        opts.AutoSwitch=false;
+        opts.AutoSwitch=!opts.TerminalMode;
         opts.Folder="";
         var id=Guid.NewGuid();
         var directory=Directory.CreateDirectory(Path.Combine(opts.Profiles[0].Directory,"projects","sample"));
         var original=Path.Combine(directory.FullName,id+".jsonl");
         File.WriteAllText(original,JsonSerializer.Serialize(new {type="user",cwd=root,sessionId=id}));
         var second=Path.Combine(opts.Profiles[1].Directory,"projects","sample",id+".jsonl");
-        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,TerminalStyle=ProcessWindowStyle.Hidden};
         async Task Wait(Func<bool> condition,string message)
         {
             for(int i=0;i<90;i++){if(condition())return;await Task.Delay(100);}
@@ -189,6 +190,20 @@ internal static class RelaySmoke
                     throw new Exception("manual connection did not restore original project and ID");
                 rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await Wait(()=>File.Exists(Path.Combine(root,"resumed")),"no resume");
+                if(!opts.TerminalMode)
+                {
+                    await Wait(()=>!rows[1].Launching,"Desktop helper did not exit");
+                    if(rows[1].OwnsSession || opts.Current()?.Pid!=0 || window.LaunchLabel.Text!="Claude Desktop" ||
+                        File.ReadAllText(Path.Combine(root,"resumed"))!=id.ToString("D"))throw new Exception("wrong Desktop resume");
+                    window.SessionList.SelectedIndex=0;
+                    rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"new")),"no Desktop dispatch");
+                    if(opts.Current()!=null || opts.Conversations.Count!=1 || opts.Independent.Count!=0 ||
+                        rows.Any(r=>r.Activity.Total!=0))throw new Exception("phantom session");
+                    File.WriteAllText(report,"Desktop new and resume by ID, no console, no terminal or fake session\nPASS\n");
+                    app.Shutdown(0);
+                    return;
+                }
                 if(!rows[1].OwnsSession || opts.Current()?.RunningProfile!=opts.Profiles[1].Directory)
                     throw new Exception("wrong profile");
                 File.WriteAllText(report,"Native links, sharing off/on, attach without folder dialog, resume from B\nPASS\n");
@@ -325,6 +340,23 @@ internal static class RelaySmoke
                         (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
                 }
+                foreach(bool useTerminal in new[]{false,true})
+                {
+                    bool gated=false;
+                    window.Dispatcher.BeginInvoke(new Action(()=>{
+                        var dialog=app.Windows.OfType<Dialog>().Single();
+                        dialog.Opacity=0;
+                        var modes=Find<RadioButton>(dialog).Where(r=>r.GroupName=="LaunchMode").ToArray();
+                        modes[useTerminal ? 1 : 0].IsChecked=true;
+                        gated=Find<CheckBox>(dialog).First().IsEnabled==useTerminal;
+                        if(!useTerminal)Capture(dialog,"desktop.png");
+                        Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }),System.Windows.Threading.DispatcherPriority.Loaded);
+                    window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var read=Preferences.Load(opts.Folder);
+                    if(!gated || read.TerminalMode!=useTerminal || !read.AutoSwitch || read.SwitchAccounts.Count!=3 ||
+                        RelayPolicy.Allowed(read,read.Profiles[0],Login("A"))!=useTerminal)throw new Exception("mode not applied");
+                }
                 File.WriteAllText(report,"PASS\n");app.Shutdown(0);
             }
             catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
@@ -355,6 +387,16 @@ internal static class RelaySmoke
             return 0;
         }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
+        if(mode=="desktop")
+        {
+            if(name!="B" || GetConsoleWindow()!=IntPtr.Zero || Console.IsInputRedirected ||
+                Console.IsOutputRedirected || Console.IsErrorRedirected)return 9;
+            if(args is ["--desktop"])File.WriteAllText(Path.Combine(root,"new"),"");
+            else if(args is ["--desktop","--resume",var id] && Guid.TryParseExact(id,"D",out _))
+                File.WriteAllText(Path.Combine(root,"resumed"),id);
+            else return 10;
+            return 0;
+        }
         if(mode=="links" && name=="B" && args is ["--resume",var file])
         {
             var alias=Path.Combine(profile,"projects","sample",Path.GetFileName(file));

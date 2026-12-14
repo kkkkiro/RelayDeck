@@ -15,6 +15,14 @@ public partial class MainWindow
 
     void UpdateRelay()
     {
+        LaunchLabel.Text=settings.TerminalMode ? "자동 전환" : "Claude Desktop";
+        if(!settings.TerminalMode)
+        {
+            RelayPanel.Visibility=Visibility.Visible;
+            CancelRelay.Visibility=Visibility.Collapsed;
+            RelayText.Text="앱에 로그인된 계정으로 열립니다. 계정별 실행과 자동 전환은 설정에서 터미널을 선택하면 사용할 수 있습니다.";
+            return;
+        }
         RelayPanel.Visibility=settings.AutoSwitch ? Visibility.Visible : Visibility.Collapsed;
         if(!settings.AutoSwitch)return;
         CancelRelay.Visibility=watches.Values.Any(w=>w.Pending) ? Visibility.Visible : Visibility.Collapsed;
@@ -54,6 +62,7 @@ public partial class MainWindow
 
     void StartShared(Conversation s,Profile profile,Identity user,string[] args,HashSet<string>? tried)
     {
+        if(!settings.TerminalMode)throw new InvalidOperationException("터미널 실행이 꺼져 있습니다.");
         Disarm(s.Id);
         relayMessage="";
         if(!RelayPolicy.Allowed(settings,profile,user))
@@ -222,7 +231,7 @@ public partial class MainWindow
         catch(TimeoutException) { Status("기존 터미널에서 /exit로 종료한 뒤 원하는 계정에서 ‘이어서’를 누르세요."); }
         catch(OperationCanceledException)
         {
-            if(!closed.IsCancellationRequested && settings.AutoSwitch && !ct.IsCancellationRequested)
+            if(!closed.IsCancellationRequested && settings.TerminalMode && settings.AutoSwitch && !ct.IsCancellationRequested)
                 Status("계정이나 세션 상태가 바뀌어 자동 전환을 중단했습니다.");
             else if(!closed.IsCancellationRequested && deadline.IsCancellationRequested)
                 Status("한도 확인 시간이 초과되었습니다. 기존 세션을 확인하세요.");
