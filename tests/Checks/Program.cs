@@ -54,7 +54,6 @@ internal static class Program
                 }
                 else if(args is ["auth","login"])
                 {
-                    if(!Console.IsOutputRedirected || !Console.IsErrorRedirected)return 5;
                     var browser=Environment.GetEnvironmentVariable("BROWSER");
                     if(browser!=Environment.ProcessPath || !Guid.TryParse(Environment.GetEnvironmentVariable(BrowserLogin.Channel),out _))return 2;
                     File.WriteAllLines(stamp,[Environment.CurrentDirectory,string.Join(' ',args),Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")??"clean"]);
@@ -74,8 +73,6 @@ internal static class Program
                 return 0;
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
-            if(args is ["link-audit"])return LinkChecks.Audit(Preferences.Load(Preferences.Root).Profiles);
-            if(args is ["desktop-audit"])return DesktopChecks.Audit();
             if (args is ["activity"])
             {
                 var profiles=Preferences.Load(Preferences.Root).Profiles;
@@ -85,8 +82,6 @@ internal static class Program
             }
             Evaluate();
             ActivityChecks();
-            LinkChecks.Run(Assert);
-            DesktopChecks.Run(Assert);
             LoginChecks();
             RelayChecks();
             LaunchTest().GetAwaiter().GetResult();
@@ -103,7 +98,7 @@ internal static class Program
         var b=new Profile("b",Path.Combine(root,"B"));
         var work=Path.Combine(root,"프로젝트 (dev) & 폴더");
         foreach(var p in new[]{a.Directory,b.Directory,work}) Directory.CreateDirectory(p);
-        var cli=new Claude(Environment.ProcessPath!){QueryFolder=Path.Combine(root,"query"),TerminalStyle=System.Diagnostics.ProcessWindowStyle.Hidden};
+        var cli=new Claude(Environment.ProcessPath!){QueryFolder=Path.Combine(root,"query")};
         string stampA=Path.Combine(a.Directory,"probe.txt"),stampB=Path.Combine(b.Directory,"probe.txt");
         if(File.Exists(stampA))File.Delete(stampA);
         if(File.Exists(stampB))File.Delete(stampB);
@@ -258,7 +253,6 @@ internal static class Program
         Assert(!again.ShowRemainingTime,"calendar mode survives restart");
         var legacy=System.Text.Json.JsonSerializer.Deserialize<Preferences>("{}")!;
         Assert(legacy.ShowRemainingTime,"countdown defaults on for older settings");
-        Assert(!legacy.TerminalMode && !again.TerminalMode,"new and legacy settings default to Desktop");
         Assert(!legacy.PreferSoonestReset,"existing settings keep remaining percentage priority");
         var local=new DateTimeOffset(2026,12,14,23,45,0,TimeSpan.FromHours(9));
         var deadline=new WindowLimit("model","Fable",35,local.AddDays(4).AddHours(3).ToUniversalTime());
@@ -311,8 +305,6 @@ internal static class Program
         p.SwitchAccounts=[RelayPolicy.Key(a,owner),RelayPolicy.Key(b,second),RelayPolicy.Key(c,third)];
         Assert(!RelayPolicy.Allowed(p,a,owner),"disabled switch overrides opt-ins");
         p.AutoSwitch=true;
-        Assert(!RelayPolicy.Allowed(p,a,owner),"saved auto switch cannot start terminals in Desktop mode");
-        p.TerminalMode=true;
         p.Save(dir);
         p=Preferences.Load(dir);
         Assert(RelayPolicy.Allowed(p,b,second) && !File.ReadAllText(Path.Combine(dir,"dashboard.json")).Contains("@example.com"),"participation persists without emails");
@@ -450,16 +442,16 @@ internal static class Program
         string[] labels=["스튜디오","개인 작업","개발 팀","연구실","새 계정"];
         void Draw(string file,int number,int width,int height)
         {
-            var settings=new Preferences {TerminalMode=file=="terminal",Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
+            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
             for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
-            if(file is "preview" or "calendar" or "terminal")
+            if(file is "preview" or "calendar")
             {
                 settings.AutoSwitch=file=="preview";
                 settings.PreferSoonestReset=file=="preview";
                 foreach(var p in settings.Profiles.Take(3))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
                 var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
                     Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
-                if(file is "preview" or "terminal")
+                if(file=="preview")
                 {
                     using var proc=System.Diagnostics.Process.GetCurrentProcess();
                     s.Track(proc,settings.Profiles[2]);
@@ -469,14 +461,7 @@ internal static class Program
             }
             var win=new MainWindow(settings,true);
             win.Preview(rows[..number],t);
-            if(file=="preview")win.LinkStatus.Text="● 계정 4개 · 세션 128개 공유 중";
             if(file=="preview")
-            {
-                Assert(win.TerminalFolder.Visibility==Visibility.Collapsed && win.ConnectSession.Visibility==Visibility.Collapsed &&
-                    win.SessionList.Visibility==Visibility.Collapsed && win.Rows.Children.Cast<AccountRow>().All(r=>r.Run.IsEnabled && !r.Resume),
-                    "Desktop ignores legacy terminal selections, folder controls and locks");
-            }
-            if(file=="terminal")
             {
                 var owner=(AccountRow)win.Rows.Children[2];
                 var origin=(AccountRow)win.Rows.Children[0];
@@ -507,8 +492,7 @@ internal static class Program
             enc.Save(stream);
             Assert(stream.Length>4000,file+" off-screen UI");
         }
-        Draw("preview",4,1120,782);
-        Draw("terminal",4,1120,830);
+        Draw("preview",4,1120,872);
         Draw("calendar",4,1120,830);
         Draw("narrow",5,906,958);
         Draw("empty",0,1000,472);

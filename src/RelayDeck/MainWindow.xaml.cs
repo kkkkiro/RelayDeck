@@ -10,9 +10,6 @@ public partial class MainWindow : Window
 {
     readonly Preferences settings;
     readonly string storageRoot;
-    readonly DesktopSessions desktopSessions;
-    readonly string? testRoot;
-    internal string? DesktopExecutable { get; init; }
     internal string NewProfileDirectory()=>Path.Combine(storageRoot,"Profiles",Guid.NewGuid().ToString("N"));
     readonly List<AccountRow> accounts = [];
     readonly CancellationTokenSource closed = new();
@@ -20,7 +17,6 @@ public partial class MainWindow : Window
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly DispatcherTimer sessionClock = new() { Interval = TimeSpan.FromSeconds(1.5) };
     Claude? cli;
-    internal System.Diagnostics.ProcessWindowStyle TerminalStyle { get; init; }
     int active;
     bool updating;
     DateTimeOffset? last;
@@ -35,8 +31,6 @@ public partial class MainWindow : Window
     {
         settings=options;
         storageRoot=dataRoot??Preferences.Root;
-        testRoot=dataRoot;
-        desktopSessions=new(storageRoot);
         InitializeComponent();
         var area=SystemParameters.WorkArea;
         scale=preview ? 1 : Math.Min(1,Math.Min((area.Width-24)/970,(area.Height-55)/485));
@@ -53,7 +47,7 @@ public partial class MainWindow : Window
         Sessions();
         UpdateLabels(Now);
         if (preview) return;
-        Loaded+=async (_,_)=>{clock.Start();sessionClock.Start();CheckSessions();await Connect();};
+        Loaded+=async (_,_)=>{clock.Start();CheckSessions();sessionClock.Start();await Connect();};
         sessionClock.Tick+=(_,_)=>CheckSessions();
         Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
         clock.Tick+=async (_,_)=>{
@@ -71,7 +65,7 @@ public partial class MainWindow : Window
 
     void Fit(bool initial)
     {
-        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(settings.TerminalMode ? settings.AutoSwitch?40:0 : -48)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
+        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(settings.AutoSwitch?40:0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
         if(WindowState==WindowState.Normal && (initial||Height<desired))
         {
             Height=desired;
@@ -81,7 +75,7 @@ public partial class MainWindow : Window
     void Insert(Profile p)
     {
         var r=new AccountRow(p,accounts.Count);
-        r.Run.Click+=async (_,_)=>{ if(r.NeedsLogin && !r.OpenDesktop) await SignIn(r); else await Launch(r); };
+        r.Run.Click+=async (_,_)=>{ if(r.NeedsLogin) await SignIn(r); else await Launch(r); };
         r.More.Click+=(_,_)=>Menu(r);
         r.Paint(Now,settings.ShowRemainingTime);
         accounts.Add(r);
@@ -139,7 +133,7 @@ public partial class MainWindow : Window
     void FolderLabel()
     {
         bool empty=string.IsNullOrEmpty(settings.Folder);
-        Folder.Text=empty ? "새 작업은 폴더 선택 · 이어갈 대화는 기존 세션 연결" : settings.Folder;
+        Folder.Text=empty ? "실행할 프로젝트 폴더를 선택하세요" : settings.Folder;
         Folder.ToolTip=Folder.Text;
         ChooseFolder.Content=empty ? "폴더 선택" : "변경";
     }
@@ -178,8 +172,8 @@ public partial class MainWindow : Window
         ClockLabel.Text="PC 현지 시각  " + now.LocalDateTime.ToString("M'/'d  HH:mm");
         IntervalLabel.Text=settings.Interval==0 ? "수동 새로고침" : settings.Interval+"분마다 자동 조회";
         string msg=!saved ? "설정을 저장하지 못했습니다. 폴더 접근 권한을 확인하세요." :
-            cli==null && !updating ? "한도 조회용 CLI를 찾지 못했습니다. 설정에서 claude.exe를 선택하세요." :
-            settings.TerminalMode && settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
+            cli==null && !updating ? "Claude Code를 찾지 못했습니다. 위의 설정 버튼에서 claude.exe를 선택하세요." :
+            settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
             accounts.Any(r=>r.Error!=null && r.Checked!=null) ? "일부 계정을 새로 확인하지 못했습니다. 회색 막대는 마지막으로 확인된 값입니다." : "";
         NoticeText.Text=msg;
         Notice.Visibility=msg=="" ? Visibility.Collapsed : Visibility.Visible;
@@ -190,15 +184,15 @@ public partial class MainWindow : Window
         updating=true;
         UpdateLabels(Now);
         cli=Claude.Resolve(settings.Executable);
-        if(cli!=null)cli=cli with {QueryFolder=Path.Combine(storageRoot,"Query"),TerminalStyle=TerminalStyle};
+        if(cli!=null)cli=cli with {QueryFolder=Path.Combine(storageRoot,"Query")};
         string version="";
         if(cli!=null)
         {
             try { version=await cli.Version(closed.Token); }
             catch (Exception) { if(closed.IsCancellationRequested) return; }
         }
-        CliLabel.Text=cli==null ? "한도 조회 미연결" : "한도 조회 연결됨";
-        CliLabel.ToolTip="Claude Code "+version+"\n"+(cli?.Script??cli?.Exe);
+        CliLabel.Text=cli==null ? "Claude Code 미연결" : "Claude Code "+version;
+        CliLabel.ToolTip=cli?.Script??cli?.Exe;
         CliDot.Fill=Ui.Brush(cli==null ? "#C86A14" : "#087460");
         foreach(var r in accounts) r.NoCli=cli==null;
         updating=false;
@@ -272,7 +266,7 @@ public partial class MainWindow : Window
                 return;
             }
             await cli.Login(r.Profile,browser.Open,
-                ()=>Warn($"{window}에서 로그인을 완료하지 못했습니다. 브라우저와 Claude Code를 확인하고 다시 로그인하세요."),closed.Token);
+                ()=>Warn($"{window}을 열지 못했습니다. 로그인 터미널에 표시된 주소를 브라우저의 {window}에 붙여 넣어 주세요."),closed.Token);
         }
         catch(OperationCanceledException) { return; }
         catch { Warn("로그인 창을 열지 못했습니다. 설정에서 Claude Code 경로를 확인하세요."); }
@@ -285,30 +279,16 @@ public partial class MainWindow : Window
 
     async Task Launch(AccountRow r)
     {
-        if(r.Launching || r.SigningIn || opening || settings.TerminalMode && (cli==null || r.Who==null)) return;
+        if(cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
         var intended=r.Who;
-        if(!accounts.Contains(r) || r.SessionBusy) return;
-        if(settings.TerminalMode && !Directory.Exists(settings.Folder))
-        {
-            SessionHint.Text="새 작업은 ‘폴더 선택’, 기존 대화는 ‘기존 세션 연결’을 누르세요.";
-            ChooseFolder.Focus();
-            return;
-        }
+        if(!Directory.Exists(settings.Folder) && !Pick()) return;
+        if(!accounts.Contains(r)) return;
         r.Launching=true;
         opening=true;
         Sessions();
         try
         {
-            await SyncLinks();
-            if(closed.IsCancellationRequested)return;
-            if(!settings.TerminalMode)
-            {
-                var profile=desktopProfiles.SingleOrDefault(p=>Preferences.Same(p.Config,r.Profile.Directory));
-                if(profile==null)throw new InvalidOperationException("이 계정과 일치하는 Claude Desktop 프로필을 찾지 못했습니다. Desktop의 계정과 조직을 확인하세요.");
-                profile.Launch(intended?.Email??"",DesktopExecutable);
-                return;
-            }
-            var auth=await cli!.Check(r.Profile,closed.Token);
+            var auth=await cli.Check(r.Profile,closed.Token);
             if(auth.User==null || auth.User!=intended || auth.User!=r.Who)
             {
                 r.Update(auth,Now);
@@ -316,12 +296,12 @@ public partial class MainWindow : Window
                 await Fetch(r);
                 return;
             }
-            StartSession(r);
+            StartTerminal(r);
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException)
         { Warn(ex.Message); }
-        catch { Warn(settings.TerminalMode ? "Claude Code를 실행하지 못했습니다. 계정, 작업 폴더 및 CLI 경로를 확인하세요." : "Claude Desktop 앱을 열지 못했습니다. 설치 상태를 확인하세요."); }
+        catch { Warn("Claude Code를 실행하지 못했습니다. 계정, 작업 폴더 및 CLI 경로를 확인하세요."); }
         finally
         {
             r.Launching=false;
@@ -338,7 +318,7 @@ public partial class MainWindow : Window
         string previousPath=settings.Executable;
         int previousInterval=settings.Interval;
         if(!Dialog.Configure(this,settings,cli,accounts)) return;
-        if(previousPath!=settings.Executable || !settings.TerminalMode || !settings.AutoSwitch)DisarmAll();
+        if(previousPath!=settings.Executable || !settings.AutoSwitch)DisarmAll();
         else CancelTransfers();
         relayMessage="";
         Save();
@@ -375,7 +355,7 @@ public partial class MainWindow : Window
         for(int i=0;i<readouts.Length;i++) {accounts[i].Update(readouts[i],t);accounts[i].Paint(t,settings.ShowRemainingTime);}
         UpdateLabels(t);
         Notice.Visibility=Visibility.Collapsed;
-        CliLabel.Text="한도 조회 연결됨";
+        CliLabel.Text="Claude Code 2.1.310";
         LastUpdate.Text="예시 데이터    ·    최근 조회  "+t.LocalDateTime.ToString("HH:mm:ss");
     }
 }

@@ -168,19 +168,6 @@ internal sealed partial class Dialog : Window
     public static bool Configure(MainWindow owner, Preferences current, Claude? detected, IEnumerable<AccountRow> accounts)
     {
         var d = new Dialog(owner,"대시보드 설정","적용");
-        d.body.Children.Add(Caption("실행 방식"));
-        var launches=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
-        RadioButton LaunchMode(string title,bool selected) => new() {
-            Content=title,GroupName="LaunchMode",IsChecked=selected,
-            VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0)
-        };
-        var desktop=LaunchMode("Claude Desktop",!current.TerminalMode);
-        var terminal=LaunchMode("터미널",current.TerminalMode);
-        launches.Children.Add(desktop);
-        launches.Children.Add(terminal);
-        d.body.Children.Add(launches);
-        var launchHint=Info("");
-        d.body.Children.Add(launchHint);
         d.body.Children.Add(Caption("한도 초기화 표시"));
         var modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
         RadioButton Option(string title,string sample,bool selected)
@@ -247,19 +234,12 @@ internal sealed partial class Dialog : Window
         panel.Children.Add(summary);
         void UpdateChoices()
         {
-            bool useTerminal=terminal.IsChecked==true;
-            launchHint.Text=useTerminal ? "선택한 계정으로 Claude Code 터미널을 엽니다." :
-                "선택한 계정의 Desktop 창을 엽니다. Code 탭의 전체 세션 목록은 작업 폴더와 관계없이 공유합니다.";
-            auto.IsEnabled=useTerminal;
-            auto.Content=useTerminal ? "한도 소진 시 다른 계정으로 자동 전환" : "한도 소진 시 자동 전환 (Desktop에서는 중지됨)";
-            panel.Visibility=useTerminal && auto.IsChecked==true ? Visibility.Visible : Visibility.Collapsed;
+            panel.Visibility=auto.IsChecked==true ? Visibility.Visible : Visibility.Collapsed;
             int n=choices.Where(x=>x.Box.IsChecked==true).Select(x=>x.Login).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             summary.Text=n<2 ? "서로 다른 로그인 계정을 2개 이상 선택해야 전환할 수 있습니다." :
                 "계정 "+n+"개 선택 · 적용 후 공유 세션을 실행하고 대시보드를 열어 두세요.";
         }
         foreach(var choice in choices)choice.Box.Click+=(_,_)=>UpdateChoices();
-        desktop.Checked+=(_,_)=>UpdateChoices();
-        terminal.Checked+=(_,_)=>UpdateChoices();
         auto.Click+=(_,_)=>UpdateChoices();
         UpdateChoices();
         d.body.Children.Add(panel);
@@ -286,10 +266,9 @@ internal sealed partial class Dialog : Window
             {d.problem.Text="설치된 claude.exe 파일의 전체 경로를 확인하세요.";return;}
             current.Interval=options[selector.SelectedIndex];
             current.ShowRemainingTime=remaining.IsChecked==true;
-            current.TerminalMode=terminal.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;
             current.PreferSoonestReset=byReset.IsChecked==true;
-            if(current.TerminalMode && current.AutoSwitch)
+            if(current.AutoSwitch)
                 current.SwitchAccounts=choices.Where(x=>x.Box.IsChecked==true && x.Key.Length!=0).Select(x=>x.Key).ToHashSet();
             current.Executable=custom;
             d.DialogResult=true;

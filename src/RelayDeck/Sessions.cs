@@ -54,15 +54,11 @@ internal sealed class Conversation : RunningTerminal
     }
     public string[] Arguments(bool create)
     {
-        if(create && FileName.Length==0 && !Running())return ["--session-id",Id.ToString("D")];
-        ValidateResume();
-        return ["--resume",FileName];
-    }
-    void ValidateResume()
-    {
         if(Running())throw new InvalidOperationException("이 세션을 실행 중인 터미널에서 /exit로 종료해 주세요.");
+        if(create && FileName.Length==0)return ["--session-id",Id.ToString("D")];
         if(!Locate())throw new FileNotFoundException("원본 세션 파일을 찾을 수 없습니다. 다른 세션을 선택하거나 새 대화를 시작하세요.");
         if(!HasMessages(FileName))throw new InvalidDataException("이어갈 메시지가 없습니다. 새 공유 대화를 선택하세요.");
+        return ["--resume",FileName];
     }
     public static bool HasMessages(string path)
     {
@@ -94,14 +90,6 @@ internal sealed class Conversation : RunningTerminal
     }
     public static List<FileInfo> Recent(string config,string folder)
     {
-        if(!Directory.Exists(folder))
-        {
-            var projects=new DirectoryInfo(Path.Combine(config,"projects"));
-            if(!projects.Exists)return [];
-            return projects.EnumerateDirectories("*",Readable).SelectMany(d=>d.EnumerateFiles("*.jsonl",Readable))
-                .Where(f=>f.Length>0 && Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name),"D",out _))
-                .OrderByDescending(f=>f.LastWriteTimeUtc).Take(40).ToList();
-        }
         var project=Regex.Replace(Preferences.Normalize(folder),"[^a-zA-Z0-9]","-");
         if(project.Length>200)return [];
         var dir=Path.Combine(config,"projects",project);

@@ -53,34 +53,26 @@ internal static class BrowserLogin
         using var pipe=new NamedPipeServerStream(Pipe(channel),PipeDirection.In,1,PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
         using var login=Process.Start(start) ?? throw new IOException();
-        using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
-        lifetime.CancelAfter(TimeSpan.FromMinutes(10));
-        using var stop=lifetime.Token.Register(()=>{
-            try { if(!login.HasExited)login.Kill(); } catch(InvalidOperationException){} catch(System.ComponentModel.Win32Exception){}
-        });
-        // Discard the CLI's sign-in output. It can contain a private, one-time URL.
-        var stdout=login.StandardOutput.BaseStream.CopyToAsync(Stream.Null,lifetime.Token);
-        var stderr=login.StandardError.BaseStream.CopyToAsync(Stream.Null,lifetime.Token);
-        var exit=login.WaitForExitAsync(lifetime.Token);
+        var exit=login.WaitForExitAsync(token);
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         var callback=Receive(pipe,timeout.Token);
         try
         {
-            if(await Task.WhenAny(callback,exit)!=callback)throw new IOException();
-            var url=await callback;
-            token.ThrowIfCancellationRequested();
-            if(login.HasExited)throw new IOException();
-            open(url);
-            await Task.WhenAll(exit,stdout,stderr);
-            if(login.ExitCode!=0)throw new IOException();
+            if(await Task.WhenAny(callback,exit)==callback)
+            {
+                var url=await callback;
+                token.ThrowIfCancellationRequested();
+                if(!login.HasExited)open(url);
+            }
         }
         catch(Exception) when(!token.IsCancellationRequested)
         {
-            lifetime.Cancel();
+            // Keep the official login terminal available for manual sign-in.
             failed();
         }
         finally { timeout.Cancel(); }
+        await exit;
     }
 }
 

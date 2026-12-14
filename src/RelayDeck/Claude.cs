@@ -8,7 +8,6 @@ internal sealed record Readout(Identity? User, List<WindowLimit> Limits, string?
 internal sealed record Claude(string Exe, string? Script = null)
 {
     internal string QueryFolder { get; init; } = Path.Combine(Preferences.Root,"Query");
-    internal ProcessWindowStyle TerminalStyle { get; init; } = ProcessWindowStyle.Normal;
     // No prompts, no tools, no transcript scanning. The CLI owns sign-in and network access.
     const string UsageRequest = """{"type":"control_request","request_id":"dashboard","request":{"subtype":"get_usage","skip_behaviors":true}}""";
     static readonly string[] UsageOptions = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -58,7 +57,6 @@ internal sealed record Claude(string Exe, string? Script = null)
     {
         var p = new ProcessStartInfo(Exe) {
             UseShellExecute = false, WorkingDirectory = folder, CreateNoWindow = background,
-            WindowStyle = background ? ProcessWindowStyle.Hidden : TerminalStyle,
             RedirectStandardOutput = background, RedirectStandardError = background, RedirectStandardInput = background
         };
         if (Script != null) p.ArgumentList.Add(Script);
@@ -78,12 +76,13 @@ internal sealed record Claude(string Exe, string? Script = null)
         return p;
     }
 
+    // Only terminate a child we started specifically for a read. Login and coding terminals keep running.
     async Task<string> Read(Profile? profile, string? stdin, string[] args, CancellationToken token)
     {
         var cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
         token.ThrowIfCancellationRequested();
-        using var process = new Process { StartInfo = Options(profile,cwd,true,args) };
+        using var process = new Process { StartInfo = Options(profile, cwd, true, args) };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         cts.CancelAfter(TimeSpan.FromSeconds(22));
         if (!process.Start()) throw new IOException("CLI 시작 실패");
@@ -151,7 +150,7 @@ internal sealed record Claude(string Exe, string? Script = null)
     {
         string cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
-        return BrowserLogin.Run(Options(p,cwd,true,"auth","login"),open,failed,token);
+        return BrowserLogin.Run(Options(p,cwd,false,"auth","login"),open,failed,token);
     }
 
     public Process Open(Profile p, string folder, params string[] arguments)

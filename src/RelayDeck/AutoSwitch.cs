@@ -15,16 +15,15 @@ public partial class MainWindow
 
     void UpdateRelay()
     {
-        RelayPanel.Visibility=settings.TerminalMode && settings.AutoSwitch ? Visibility.Visible : Visibility.Collapsed;
-        if(!settings.TerminalMode || !settings.AutoSwitch)return;
+        RelayPanel.Visibility=settings.AutoSwitch ? Visibility.Visible : Visibility.Collapsed;
+        if(!settings.AutoSwitch)return;
         CancelRelay.Visibility=watches.Values.Any(w=>w.Pending) ? Visibility.Visible : Visibility.Collapsed;
         int count=accounts.Where(a=>RelayPolicy.Allowed(settings,a.Profile,a.Who))
             .Select(a=>a.Who!.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var current=settings.Current();
         var watch=current==null ? null : watches.GetValueOrDefault(current.Id);
         string priority=Ui.SwitchPriority(settings.PreferSoonestReset);
-        RelayText.Text=!settings.Share ? "모든 세션 공유를 켜면 자동 전환을 사용할 수 있습니다." :
-            Outside(current)!=null ? "외부에서 열린 대화입니다. 해당 창을 닫고 이곳에서 이어가면 자동 전환을 사용할 수 있습니다." :
+        RelayText.Text=!settings.Share ? "세션 공유를 켜면 자동 전환을 사용할 수 있습니다." :
             relayMessage!="" ? relayMessage :
             count<2 ? "설정에서 로그인한 계정을 2개 이상 선택하세요." :
             watch!=null && Active(watch) ? watch.Confirmed
@@ -54,7 +53,6 @@ public partial class MainWindow
 
     void StartShared(Conversation s,Profile profile,Identity user,string[] args,HashSet<string>? tried)
     {
-        if(!settings.TerminalMode)throw new InvalidOperationException("터미널 실행이 꺼져 있습니다.");
         Disarm(s.Id);
         relayMessage="";
         if(!RelayPolicy.Allowed(settings,profile,user))
@@ -223,7 +221,7 @@ public partial class MainWindow
         catch(TimeoutException) { Status("기존 터미널에서 /exit로 종료한 뒤 원하는 계정에서 ‘이어서’를 누르세요."); }
         catch(OperationCanceledException)
         {
-            if(!closed.IsCancellationRequested && settings.TerminalMode && settings.AutoSwitch && !ct.IsCancellationRequested)
+            if(!closed.IsCancellationRequested && settings.AutoSwitch && !ct.IsCancellationRequested)
                 Status("계정이나 세션 상태가 바뀌어 자동 전환을 중단했습니다.");
             else if(!closed.IsCancellationRequested && deadline.IsCancellationRequested)
                 Status("한도 확인 시간이 초과되었습니다. 기존 세션을 확인하세요.");

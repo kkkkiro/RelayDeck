@@ -14,10 +14,10 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external" or "links" or "desktop"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
-        var opts=new Preferences {TerminalMode=mode!="desktop",AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
+        var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
         if(mode=="independent")opts.Share=false;
         bool expectSwitch=mode is "switch" or "reset";
         foreach(var name in new[]{"A","B","C"})
@@ -34,8 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
-        if(mode is "links" or "desktop")return SharedFilesTest(app,opts,root,report);
-        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,TerminalStyle=ProcessWindowStyle.Hidden};
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
             bool opened=false,cancelled=false,closing=false;
@@ -126,99 +125,6 @@ internal static class RelaySmoke
                 throw new TimeoutException();
             }
             catch(Exception e) {File.AppendAllText(report,e.ToString());app.Shutdown(1);}
-        };
-        return app.Run(window);
-    }
-
-    static int SharedFilesTest(Application app,Preferences opts,string root,string report)
-    {
-        opts.AutoSwitch=!opts.TerminalMode;
-        opts.Folder="";
-        var id=Guid.NewGuid();
-        var directory=Directory.CreateDirectory(Path.Combine(opts.Profiles[0].Directory,"projects","sample"));
-        var original=Path.Combine(directory.FullName,id+".jsonl");
-        File.WriteAllText(original,JsonSerializer.Serialize(new {type="user",cwd=root,sessionId=id}));
-        var second=Path.Combine(opts.Profiles[1].Directory,"projects","sample",id+".jsonl");
-        var desktops=DesktopChecks.Setup(root,opts.Profiles);
-        string card="local_"+Guid.NewGuid();
-        string Record(DesktopProfile profile)=>Path.Combine(profile.Cards,card+".json");
-        File.WriteAllText(Record(desktops[0]),JsonSerializer.Serialize(new{recordKind="ccd",sessionId=card,cliSessionId=id,cwd=root}));
-        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,
-            TerminalStyle=ProcessWindowStyle.Hidden,DesktopExecutable=Environment.ProcessPath!};
-        async Task Wait(Func<bool> condition,string message)
-        {
-            for(int i=0;i<90;i++){if(condition())return;await Task.Delay(100);}
-            throw new Exception(message);
-        }
-        void Toggle(bool enabled)
-        {
-            window.Sharing.IsChecked=enabled;
-            window.Sharing.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-        }
-        static IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject
-        {
-            if(root is T match)yield return match;
-            foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
-                foreach(var item in Find<T>(child))yield return item;
-        }
-        window.Loaded+=async (_,_)=>{
-            try
-            {
-                var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
-                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled,"no accounts");
-                if(!opts.TerminalMode)
-                {
-                    Toggle(false);
-                    await Wait(()=>window.Sharing.IsEnabled && !opts.SharingEnabled,"Desktop sharing still enabled");
-                    if(!opts.Share || File.Exists(second) || !desktops.All(p=>File.Exists(Record(p))))
-                        throw new Exception("Desktop toggle changed the terminal or removed records");
-                    Toggle(true);
-                    await Wait(()=>window.Sharing.IsEnabled && opts.SharingEnabled,"Desktop sync did not restart");
-                    if(!desktops.All(p=>File.Exists(Record(p))) || !window.LinkStatus.Text.Contains("세션 1개 공유 중") ||
-                        window.TerminalFolder.IsVisible || window.ConnectSession.IsVisible || window.SessionList.IsVisible)
-                        throw new Exception("missing Desktop cards or terminal controls still visible");
-                    rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"desktop-open")),"Desktop launch failed");
-                    if(opts.Folder!="" || opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
-                       File.ReadAllText(Path.Combine(root,"desktop-open"))!="--user-data-dir="+desktops[1].Data)
-                        throw new Exception("Desktop launched the wrong profile or prompted for a folder");
-                    File.WriteAllText(report,"Desktop account B opened directly, no work folder, all Code records present\nPASS\n");
-                    app.Shutdown(0);return;
-                }
-                if(!TranscriptLinks.SameFile(original,second) || opts.Folder!="" || opts.Conversations.Count!=0)
-                    throw new Exception("sharing altered launch selection");
-                Toggle(false);
-                await Wait(()=>window.Sharing.IsEnabled && !File.Exists(second),"unlink failed");
-                if(!File.Exists(original))throw new Exception("source lost");
-                Toggle(true);
-                await Wait(()=>window.Sharing.IsEnabled && File.Exists(second),"relink failed");
-                _=window.Dispatcher.BeginInvoke(new Action(()=>{
-                    var d=app.Windows.OfType<Dialog>().Single();
-                    d.Opacity=0;
-                    d.UpdateLayout();
-                    var panel=(FrameworkElement)VisualTreeHelper.GetChild(d,0);
-                    var image=new RenderTargetBitmap((int)panel.ActualWidth,(int)panel.ActualHeight,96,96,PixelFormats.Pbgra32);
-                    image.Render(panel);
-                    var png=new PngBitmapEncoder();
-                    png.Frames.Add(BitmapFrame.Create(image));
-                    using var stream=File.Create(Path.Combine(root,"sessions.png"));
-                    png.Save(stream);
-                    var picker=Find<ComboBox>(d).Last();
-                    picker.SelectedIndex=1;
-                    Find<Button>(d).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    if(d.IsVisible)d.DialogResult=false;
-                }),System.Windows.Threading.DispatcherPriority.Loaded);
-                window.ConnectSession.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if(opts.Folder!=root || opts.Current()?.Id!=id || !rows[1].Resume || window.SessionList.SelectedIndex!=1)
-                    throw new Exception("manual connection did not restore original project and ID");
-                rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Wait(()=>File.Exists(Path.Combine(root,"resumed")),"no resume");
-                if(!rows[1].OwnsSession || opts.Current()?.RunningProfile!=opts.Profiles[1].Directory)
-                    throw new Exception("wrong profile");
-                File.WriteAllText(report,"Native links, sharing off/on, attach without folder dialog, resume from B\nPASS\n");
-                app.Shutdown(0);
-            }
-            catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
         };
         return app.Run(window);
     }
@@ -349,23 +255,6 @@ internal static class RelaySmoke
                         (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
                 }
-                foreach(bool useTerminal in new[]{false,true})
-                {
-                    bool gated=false;
-                    window.Dispatcher.BeginInvoke(new Action(()=>{
-                        var dialog=app.Windows.OfType<Dialog>().Single();
-                        dialog.Opacity=0;
-                        var modes=Find<RadioButton>(dialog).Where(r=>r.GroupName=="LaunchMode").ToArray();
-                        modes[useTerminal ? 1 : 0].IsChecked=true;
-                        gated=Find<CheckBox>(dialog).First().IsEnabled==useTerminal;
-                        if(!useTerminal)Capture(dialog,"desktop.png");
-                        Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    }),System.Windows.Threading.DispatcherPriority.Loaded);
-                    window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    var read=Preferences.Load(opts.Folder);
-                    if(!gated || read.TerminalMode!=useTerminal || !read.AutoSwitch || read.SwitchAccounts.Count!=3 ||
-                        RelayPolicy.Allowed(read,read.Profiles[0],Login("A"))!=useTerminal)throw new Exception("mode not applied");
-                }
                 File.WriteAllText(report,"PASS\n");app.Shutdown(0);
             }
             catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
@@ -395,21 +284,7 @@ internal static class RelaySmoke
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
             return 0;
         }
-        if(mode=="desktop")
-        {
-            if(args.Length!=1 || !args[0].StartsWith("--user-data-dir="))return 9;
-            File.WriteAllText(Path.Combine(root,"desktop-open"),args[0]);
-            return 0;
-        }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
-        if(mode=="links" && name=="B" && args is ["--resume",var file])
-        {
-            var alias=Path.Combine(profile,"projects","sample",Path.GetFileName(file));
-            if(!TranscriptLinks.SameFile(file,alias))return 8;
-            File.WriteAllText(Path.Combine(root,"resumed"),"");
-            Thread.Sleep(800);
-            return 0;
-        }
         if(mode=="independent" && args.Length==0)
         {
             File.WriteAllText(Path.Combine(root,"ready"),"");
@@ -439,11 +314,7 @@ internal static class RelaySmoke
             using var sender=Process.Start(start)!;
             sender.StandardInput.WriteLine(JsonSerializer.Serialize(new {hook_event_name=name,session_id=session,error="rate_limit",prompt_id="001"}));
             sender.StandardInput.Close();
-            if(!sender.WaitForExit(4000) || sender.ExitCode!=0)
-            {
-                File.AppendAllText(Path.Combine(root,"result.log"),name+" test hook failed\n");
-                throw new Exception("hook failed");
-            }
+            if(!sender.WaitForExit(4000) || sender.ExitCode!=0)throw new Exception("hook failed");
         }
         Notify("SessionStart");
         Notify("UserPromptSubmit");

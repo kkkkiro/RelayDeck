@@ -10,15 +10,11 @@ internal sealed class Preferences
     public string Executable { get; set; } = "";
     public int Interval { get; set; } = 5;
     public bool ShowRemainingTime { get; set; } = true;
-    public bool TerminalMode { get; set; }
     public bool AutoSwitch { get; set; }
     public bool PreferSoonestReset { get; set; }
     public HashSet<string> SwitchAccounts { get; set; } = [];
     public List<Profile> Profiles { get; set; } = [];
     public bool Share { get; set; } = true;
-    public bool? DesktopShare { get; set; }
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool SharingEnabled=>TerminalMode ? Share : DesktopShare??Share;
     public List<Conversation> Conversations { get; set; } = [];
     public List<RunningTerminal> Independent { get; set; } = [];
     public Dictionary<string,Guid> Selected { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -59,7 +55,6 @@ internal sealed class Preferences
             throw new InvalidDataException();
         if (result.Interval is not (0 or 5 or 10 or 15 or 30)) result.Interval = 5;
         result.Selected=new(result.Selected??[],StringComparer.OrdinalIgnoreCase);
-        result.DesktopShare??=result.Share;
         result.Conversations??=[];
         result.Independent??=[];
         result.Independent.RemoveAll(s=>s==null || s.Pid<=0 || s.StartUtc<=0 || !Path.IsPathFullyQualified(s.RunningProfile??""));
