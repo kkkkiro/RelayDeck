@@ -1,0 +1,264 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using RelayDeck;
+
+internal static class Program
+{
+    static int count;
+    static void Assert(bool condition, string label)
+    {
+        if(!condition) throw new Exception(label);
+        Console.WriteLine("ok  "+label);
+        count++;
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("RELAYDECK_TEST_CHILD")=="1")
+            {
+                var folder=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")!;
+                var stamp=Path.Combine(folder,"probe.txt");
+                if(args.SequenceEqual(new[]{"auth","status"}))
+                {
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { loggedIn=true, authMethod="claude.ai",configDirectory=folder,subscriptionType="pro",email="check@example.com" }));
+                }
+                else if(args.Contains("-p"))
+                {
+                    var request=Console.ReadLine() ?? "";
+                    if(request.Contains("get_usage") && request.Contains("control_request") && !request.Contains("prompt") && args.Contains("--safe-mode") && args.Contains("--no-session-persistence"))
+                        Console.WriteLine("""{"type":"control_response","response":{"request_id":"dashboard","subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":42,"resets_at":"2030-01-01T03:25:00Z"}]}}}}""");
+                }
+                else File.WriteAllLines(stamp,[Environment.CurrentDirectory,string.Join(' ',args),Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")??"clean"]);
+                return 0;
+            }
+            if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
+            Evaluate();
+            LaunchTest().GetAwaiter().GetResult();
+            if(args.FirstOrDefault()!="core") Render();
+            Console.WriteLine(count+" checks passed.");
+            return 0;
+        }
+        catch(Exception e) {Console.WriteLine(e);return 1;}
+    }
+    static async Task LaunchTest()
+    {
+        var root=Path.GetFullPath("artifacts/Checks/실행 테스트 & 01/"+Guid.NewGuid().ToString("N")[..8]);
+        var a=new Profile("a",Path.Combine(root,"A"));
+        var b=new Profile("b",Path.Combine(root,"B"));
+        var work=Path.Combine(root,"프로젝트 (dev) & 폴더");
+        foreach(var p in new[]{a.Directory,b.Directory,work}) Directory.CreateDirectory(p);
+        var cli=new Claude(Environment.ProcessPath!){QueryFolder=Path.Combine(root,"query")};
+        string stampA=Path.Combine(a.Directory,"probe.txt"),stampB=Path.Combine(b.Directory,"probe.txt");
+        if(File.Exists(stampA))File.Delete(stampA);
+        if(File.Exists(stampB))File.Delete(stampB);
+        var oldKey=Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
+        try
+        {
+            Environment.SetEnvironmentVariable("RELAYDECK_TEST_CHILD","1");
+            Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY","dummy");
+            var result=await cli.Fetch(a,CancellationToken.None);
+            Assert(result.Limits.Count==1 && result.Limits[0].Left==58,"read-only structured CLI transport");
+            using var login=cli.Login(a);
+            await login.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(6));
+            Assert(File.ReadAllLines(stampA).SequenceEqual(new[]{cli.QueryFolder,"auth login","clean"}),"CLI login process on A");
+            using var normalLaunch=cli.Open(b,work);
+            for(int i=0; i<60 && !File.Exists(stampB);i++) await Task.Delay(100);
+            await Task.Delay(100);
+            Assert(File.ReadAllLines(stampB).SequenceEqual(new[]{work,"","clean"}),"launch B in correct working directory");
+            Assert(File.ReadAllLines(stampA)[1]=="auth login" && Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")=="dummy","profiles and caller environment isolated");
+            var session=new Conversation {Origin=a.Directory,Folder=work};
+            using var first=cli.Open(a,work,session.Arguments(true));
+            await first.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(File.ReadAllLines(stampA)[1]=="--session-id "+session.Id,"fresh ID passed to A");
+            var encoded=System.Text.RegularExpressions.Regex.Replace(work,"[^a-zA-Z0-9]","-");
+            var projects=Directory.CreateDirectory(Path.Combine(a.Directory,"projects",encoded));
+            var transcript=Path.Combine(projects.FullName,session.Id+".jsonl");
+            File.WriteAllText(transcript,"{\"type\":\"mode\"}\n");
+            Assert(!Conversation.HasMessages(transcript),"ignore launch without conversation");
+            File.AppendAllText(transcript,"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"mock\"}}\n");
+            Assert(session.Locate() && session.FileName==transcript && Conversation.HasMessages(transcript),"find saved conversation in account A");
+            Assert(Conversation.Recent(a.Directory,work).Any(file=>file.FullName==transcript),"existing-session picker");
+            var opts=new Preferences {Folder=work,Conversations=[session],Profiles=[a,b]};
+            opts.Selected[work]=session.Id;
+            session.Track(System.Diagnostics.Process.GetCurrentProcess(),a);
+            opts.Save(root);
+            var reload=Preferences.Load(root);
+            Assert(reload.Current()?.Running()==true,"running process lock persists across restart");
+            var migratedRoot=Path.Combine(root,"new-app");
+            var migrated=Preferences.Open(migratedRoot,root);
+            Assert(migrated.Current()?.Id==session.Id && migrated.Profiles.SequenceEqual(opts.Profiles)
+                && migrated.Current()?.FileName==transcript,"upgrade preserves account paths and session history links");
+            Assert(Directory.EnumerateFileSystemEntries(migratedRoot).Single()==Path.Combine(migratedRoot,"dashboard.json"),
+                "upgrade copies dashboard metadata only");
+            migrated.Share=false;
+            migrated.Save(migratedRoot);
+            Assert(!Preferences.Open(migratedRoot,root).Share && Preferences.Load(root).Share,
+                "upgrade keeps old settings intact and never replaces new settings");
+            bool busy=false;
+            try {reload.Current()!.Arguments(false);} catch(InvalidOperationException){busy=true;}
+            Assert(busy,"concurrent writes blocked");
+            session.Pid=0;
+            opts.Share=false;
+            Assert(opts.Current()==null,"independent mode");
+            opts.Share=true;
+            opts.Folder=Path.Combine(work,"other");
+            Assert(opts.Current()==null,"project isolation");
+            opts.Folder=work;
+            Assert(opts.Current()?.Id==session.Id,"restore project session");
+            using var second=cli.Open(b,work,session.Arguments(false));
+            await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(File.ReadAllLines(stampB)[1]=="--resume "+transcript,"account B receives exact A transcript path");
+            Assert(File.ReadAllLines(transcript).Length==2,"launcher leaves history intact");
+            session.FileName=Path.Combine(b.Directory,session.Id+".jsonl");
+            bool missing=false;
+            try {session.Arguments(false);} catch(FileNotFoundException){missing=true;}
+            Assert(missing,"missing original cannot fall back to an unrelated session");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("RELAYDECK_TEST_CHILD",null);
+            Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY",oldKey);
+        }
+    }
+    static async Task Live()
+    {
+        var c=Claude.Resolve("") ?? throw new Exception("No CLI");
+        var token=CancellationToken.None;
+        string version=await c.Version(token);
+        Console.WriteLine("CLI "+version);
+        Assert(!string.IsNullOrEmpty(version),"resolve CLI");
+        var p=new Profile("default",Preferences.DefaultConfig);
+        var r=await c.Fetch(p, token);
+        Assert(r.User!=null && r.User.Email.Length>0,"existing subscription login");
+        if(r.Error!=null) Console.WriteLine(r.Error);
+        Assert(r.Limits.Count>0,"structured usage response");
+        foreach(var limit in r.Limits)
+        {
+            Assert(limit.Left>=0 && limit.Left<=100,limit.Key+" percentage");
+            Assert(limit.Resets is not null, limit.Key+" timestamp");
+        }
+        Assert((await c.Check(p,token)).User==r.User,"pre-launch identity check");
+        var empty=Path.GetFullPath("artifacts/Checks/unconnected");
+        Directory.CreateDirectory(empty);
+        var test=await c.Check(new("isolated",empty),token);
+        Assert(test.User==null && test.LoginNeeded,"separate profile is not silently logged in");
+        Console.WriteLine("No names, email addresses, usage values or credentials logged.");
+    }
+    static List<WindowLimit> Read(string limits) => UsageLimits.Parse("noise\n{invalid\n"+"""{"type":"control_response","response":{"request_id":"dashboard","subtype":"success","response":{"rate_limits_available":true,"rate_limits":"""+limits+"}}}\n");
+    static void Evaluate()
+    {
+        var q=Read("""{"limits":[{"kind":"session","percent":31,"resets_at":"2026-12-15T00:15:00+09:00"},{"kind":"weekly_all","percent":100,"resets_at":"2026-12-17T11:30:00Z"},{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":7,"resets_at":"2026-12-18T06:00:00Z"}],"five_hour":{"utilization":31},"seven_day":{"utilization":100},"model_scoped":[{"display_name":"Fable","utilization":7}]}""");
+        Assert(q.Count==3 && q[0].Left==69 && q[1].Left==0 && q[2].Left==93,"correct remaining percentages and no duplicates");
+        Assert(q[0].Resets?.UtcDateTime.Hour==15 && q[0].Resets?.UtcDateTime.Day==14,"offset to UTC");
+        Assert(q[0].Expired(q[0].Resets!.Value),"expired at reset");
+        Assert(q[0].TimeLeft(q[0].Resets!.Value.AddMinutes(-2))=="2분 후","countdown");
+        q=Read("""{"five_hour":null,"seven_day":{"utilization":0.5,"resets_at":1800000000},"model_scoped":[{"display_name":"Fable","utilization":35,"resets_at":1800000000000}]}""");
+        Assert(q.Count==2 && q[0].Key=="week" && q[0].Left==99.5 && q[0].Resets==q[1].Resets,"missing 5h, fractional percent, unix times");
+        Assert(Read("""{"seven_day":{"utilization":null},"five_hour":{"utilization":"oops"}}""").Count==0,"bad data is not 100%");
+        Assert(Read("""{"seven_day":{"utilization":174}}""").Single().Left==0,"overage");
+        Assert(UsageLimits.Parse("bad response").Count==0,"unknown CLI reply");
+        var p=new Profile("가 나",Path.GetFullPath(@"artifacts\A & B\1"));
+        var c=new Claude(@"C:\Program Files\cli\claude.exe");
+        var opt=c.Options(p,@"C:\Test & Folder (1)",false);
+        Assert(opt.FileName==c.Exe && opt.Environment["CLAUDE_CONFIG_DIR"]==p.Directory && !opt.UseShellExecute && opt.ArgumentList.Count==0 &&
+            opt.WorkingDirectory==@"C:\Test & Folder (1)" && !opt.CreateNoWindow && !opt.RedirectStandardInput,"isolated direct launch with spaces and shell symbols");
+        var second=c.Options(new Profile("B",Path.GetFullPath("artifacts/B")),Path.GetFullPath("artifacts"),false,"auth","login");
+        Assert(second.Environment["CLAUDE_CONFIG_DIR"]!=opt.Environment["CLAUDE_CONFIG_DIR"] && second.ArgumentList.SequenceEqual(new[]{"auth","login"}),"login command");
+        var pref=new Preferences {Profiles=[p],Folder=opt.WorkingDirectory,Interval=15,ShowRemainingTime=false};
+        var root=Path.GetFullPath("artifacts/Checks/settings");
+        pref.Save(root); pref.Save(root);
+        var again=Preferences.Load(root);
+        Assert(again.Folder==pref.Folder && again.Profiles.Single()==p && again.Interval==15,"atomic roundtrip");
+        Assert(!again.ShowRemainingTime,"calendar mode survives restart");
+        var legacy=System.Text.Json.JsonSerializer.Deserialize<Preferences>("{}")!;
+        Assert(legacy.ShowRemainingTime,"countdown defaults on for older settings");
+        var local=new DateTimeOffset(2026,12,14,23,45,0,TimeSpan.FromHours(9));
+        var deadline=new WindowLimit("model","Fable",35,local.AddDays(4).AddHours(3).ToUniversalTime());
+        Assert(deadline.ResetText(local,true)=="4일 3시간 남음","multi-day countdown across time zones");
+        Assert(deadline.ResetText(local.AddHours(1),true)=="4일 2시간 남음","local tick without fetching usage");
+        Assert(deadline.ResetText(local,false).EndsWith(" 초기화"),"calendar mode displays reset timestamp");
+        string Remaining(TimeSpan? delta) => (deadline with {Resets=local+delta}).ResetText(local,true);
+        Assert(Remaining(TimeSpan.FromDays(1))=="1일 남음","one full day");
+        Assert(Remaining(TimeSpan.FromMinutes(230))=="3시간 50분 남음","hours and minutes across midnight");
+        Assert(Remaining(TimeSpan.FromMinutes(42))=="42분 남음","minutes");
+        Assert(Remaining(TimeSpan.FromSeconds(59))=="1분 미만 남음","less than a minute");
+        Assert(Remaining(TimeSpan.Zero)=="초기화 시각 지남" && Remaining(TimeSpan.FromSeconds(-2))=="초기화 시각 지남","no negative countdown");
+        Assert(Remaining(null)=="초기화 시각 미제공","missing time is not a countdown");
+        Assert(Preferences.Same(p.Directory+"\\",p.Directory.ToUpperInvariant()),"canonical profile paths");
+    }
+    static void Render()
+    {
+        var app=new Application();
+        var t=new DateTimeOffset(2026,12,14,14,25,35,TimeSpan.FromHours(9));
+        WindowLimit Five(int left, int hours,int minutes)=>new("session","",100-left,t.AddHours(hours).AddMinutes(minutes));
+        WindowLimit Week(int left,int days,int hours)=>new("week","",100-left,t.AddDays(days).AddHours(hours));
+        WindowLimit Model(string name,int left,int days,int hours)=>new("model",name,100-left,t.AddDays(days).AddHours(hours));
+        Readout[] rows=[
+            new(new("studio@example.com","max","A"),[Five(84,3,20),Week(62,4,3),Model("Fable",40,4,3)]),
+            new(new("personal@example.com","pro","B"),[Five(18,0,42),Week(37,2,4)]),
+            new(new("dev@example.com","max","C"),[Week(91,5,7),Model("Fable",77,5,7)]),
+            new(new("lab@example.com","team","D"),[Five(0,1,12),Week(8,1,4),Model("Sonnet",25,1,4)]),
+            new(null,[],"로그인이 필요합니다.",true)];
+        string[] labels=["스튜디오","개인 작업","개발 팀","연구실","새 계정"];
+        void Draw(string file,int number,int width,int height)
+        {
+            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
+            for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
+            if(file is "preview" or "calendar")
+            {
+                var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
+                    Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
+                settings.Conversations.Add(s);
+                settings.Selected[settings.Folder]=s.Id;
+            }
+            var win=new MainWindow(settings,true);
+            win.Preview(rows[..number],t);
+            var content=(Grid)win.Content;
+            content.Background=win.Background;
+            content.Measure(new Size(width,height));
+            content.Arrange(new Rect(0,0,width,height));
+            content.UpdateLayout();
+            var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            bitmap.Render(content);
+            var enc=new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream=File.Create("artifacts/render/"+file+".png");
+            enc.Save(stream);
+            Assert(stream.Length>4000,file+" off-screen UI");
+        }
+        Draw("preview",4,1120,830);
+        Draw("calendar",4,1120,830);
+        Draw("narrow",5,906,958);
+        Draw("empty",0,1000,472);
+        Draw("one",1,1120,494);
+        var row=new AccountRow(new("A",@"C:\a"),0);
+        row.Update(rows[0],t);
+        static IEnumerable<string> Labels(DependencyObject root)
+        {
+            if(root is TextBlock block) yield return block.Text;
+            foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+                foreach(var label in Labels(child)) yield return label;
+        }
+        row.Paint(t,true);
+        string[] labelsNow=Labels(row).ToArray();
+        Assert(labelsNow.Contains("3시간 20분 남음") && labelsNow.Count(s=>s=="4일 3시간 남음")==2,
+            "countdown visible for all three windows");
+        Assert(labelsNow.Contains("Fable") && !labelsNow.Any(s=>s.EndsWith(" 후") || s.EndsWith(" 초기화")),
+            "no duplicate countdown or date and model label preserved");
+        row.Paint(t,false);
+        Assert(Labels(row).Count(s=>s.EndsWith(" 초기화"))==3,"all three labels return to calendar mode");
+        row.Update(rows[0] with { Error="offline",Limits=[]},t.AddMinutes(5));
+        Assert(row.Limits.Count==3 && row.Checked==t,"same identity failure retains timestamp");
+        row.Update(rows[1] with { Error="offline",Limits=[]},t.AddMinutes(10));
+        Assert(row.Limits.Count==0 && row.Checked==null,"identity change invalidates old snapshot");
+        row.Update(rows[4],t);
+        row.Paint(t,true);
+        Assert(row.NeedsLogin && row.Run.IsEnabled,"login accessible");
+        app.Shutdown();
+    }
+}

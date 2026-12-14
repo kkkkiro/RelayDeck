@@ -1,0 +1,27 @@
+# Build outputs and local test fixtures
+bin/
+obj/
+/artifacts/
+/release/
+*.exe
+*.pdb
+*.zip
+*.user
+*.suo
+.vs/
+.idea/
+
+# Local app state, transcripts and authentication
+.env
+.env.*
+.claude/
+.claude-*/
+.claude.json*
+.credentials.json*
+dashboard.json*
+Profiles/
+*.jsonl
+*.log
+*.pfx
+*.pem
+*.key

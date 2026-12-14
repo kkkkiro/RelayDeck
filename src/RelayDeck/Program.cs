@@ -1,0 +1,25 @@
+using System.Windows;
+
+namespace RelayDeck;
+
+internal static class Program
+{
+    [STAThread]
+    public static void Main()
+    {
+        // Keep the interprocess lock shared with the previous release so both cannot resume a session.
+        using var mutex=new Mutex(true,@"Local\QuotaDesk_96382C0C",out var first);
+        if(!first) {MessageBox.Show("대시보드가 이미 실행 중입니다. 작업 표시줄을 확인하세요.","RelayDeck");return;}
+        try
+        {
+            var app=new Application();
+            app.Run(new MainWindow());
+        }
+        catch(Exception e)
+        {
+            MessageBox.Show("대시보드를 열 수 없습니다. 기존 설정과 접근 권한을 확인하세요.\n"+
+                Preferences.Root+"\n"+e.GetType().Name,"RelayDeck",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+        finally { mutex.ReleaseMutex(); }
+    }
+}

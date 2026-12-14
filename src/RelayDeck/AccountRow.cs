@@ -1,0 +1,221 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace RelayDeck;
+
+internal static class Ui
+{
+    public static SolidColorBrush Brush(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)!);
+        brush.Freeze();
+        return brush;
+    }
+    public static TextBlock Text(string text, double size = 13, string color = "#18243C", bool bold = false) =>
+        new() { Text = text, FontSize = size, Foreground = Brush(color),
+            FontWeight = bold ? FontWeights.Bold : FontWeights.Normal,
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+
+    public static Border Tag(string label, string ink, string paper) => new() {
+        Background = Brush(paper), CornerRadius = new CornerRadius(5), Padding = new Thickness(6, 2, 6, 2),
+        VerticalAlignment = VerticalAlignment.Center, Child = Text(label, 12, ink, true) };
+}
+
+internal sealed class Strip(double remaining, string color) : FrameworkElement
+{
+    protected override void OnRender(DrawingContext dc)
+    {
+        base.OnRender(dc);
+        var gray = Ui.Brush("#E6EAF2");
+        var ink = Ui.Brush(color);
+        const int n = 20;
+        var w = ActualWidth;
+        if (w < 60) return;
+        for (int i = 0; i < n; i++)
+        {
+            double x = Math.Round(w * i / n);
+            double width = Math.Round(w * (i + 1) / n) - x - 2;
+            dc.DrawRoundedRectangle(gray, null, new Rect(x, 0, width, ActualHeight), 1.6, 1.6);
+            double amount = Math.Clamp(remaining / 5.0 - i, 0, 1);
+            if (amount > 0) dc.DrawRoundedRectangle(ink, null, new Rect(x, 0, Math.Max(1, width * amount), ActualHeight), 1.6, 1.6);
+        }
+    }
+}
+
+internal sealed class AccountRow : Border
+{
+    public Profile Profile { get; set; }
+    public Identity? Who { get; private set; }
+    public List<WindowLimit> Limits { get; private set; } = [];
+    public DateTimeOffset? Checked { get; private set; }
+    public string? Error { get; private set; }
+    public bool NeedsLogin { get; private set; }
+    public bool Busy { get; set; }
+    public bool SigningIn { get; set; }
+    public bool Launching { get; set; }
+    public bool SessionBusy { get; set; }
+    public bool Resume { get; set; }
+    public bool NoCli { get; set; }
+    public bool Duplicate { get; set; }
+    readonly StackPanel identity = new();
+    readonly Grid columns = new();
+    readonly StackPanel[] gauges = [new(),new(),new()];
+    public Button Run { get; } = new() { Height = 36, Width = 81, Padding = new Thickness(5,0,5,0) };
+    public Button More { get; } = new() { Height = 34, Width = 31, MinWidth = 30, Padding = new Thickness(0),
+        Margin = new Thickness(4,0,0,0), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent,
+        Content = Ui.Text("•••", 12, "#455976", true), ToolTip = "계정 메뉴" };
+    readonly int palette;
+    const string Sub = "#5A6A82";
+    public AccountRow(Profile p, int index)
+    {
+        Profile = p;
+        palette = index % 5;
+        BorderBrush = Ui.Brush("#E7EAF1");
+        BorderThickness = new Thickness(0, index == 0 ? 0 : 1, 0, 0);
+        Background = Brushes.Transparent;
+        MouseEnter += (_,_) => Background = Ui.Brush("#F9FBFF");
+        MouseLeave += (_,_) => Background = Brushes.Transparent;
+        MinHeight = 118;
+        Child = columns;
+        foreach (var weight in new []{1.23, 1.0, 1.0, 1.0}) columns.ColumnDefinitions.Add(new() { Width = new GridLength(weight, GridUnitType.Star) });
+        columns.ColumnDefinitions.Add(new() { Width = new GridLength(137) });
+        identity.Margin = new Thickness(21, 15, 6, 15);
+        identity.VerticalAlignment = VerticalAlignment.Center;
+        columns.Children.Add(identity);
+        for (int i=0;i<3;i++)
+        {
+            var slot = gauges[i];
+            slot.VerticalAlignment = VerticalAlignment.Center;
+            slot.Margin = new Thickness(16,13,14,13);
+            Grid.SetColumn(slot, i+1);
+            columns.Children.Add(slot);
+        }
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,0,0,0) };
+        Grid.SetColumn(buttons,4);
+        buttons.Children.Add(Run);
+        buttons.Children.Add(More);
+        columns.Children.Add(buttons);
+    }
+
+    public void Update(Readout data, DateTimeOffset now)
+    {
+        // Never carry a reading from one login to the next.
+        bool keep = Who != null && Who.Email != "" && Who == data.User && data.Error != null;
+        Who = data.User;
+        Error = data.Error;
+        NeedsLogin = data.LoginNeeded;
+        if (!keep)
+        {
+            Limits = data.Limits;
+            Checked = data.Limits.Count > 0 ? now : null;
+        }
+    }
+
+    public void Paint(DateTimeOffset now, bool showRemaining)
+    {
+        identity.Children.Clear();
+        string[] inks = ["#294FCE","#086F68","#8253B8","#AB5521","#366682"];
+        string[] tints = ["#E7EDFF","#DDF6F0","#F0E9FF","#FEEBDB","#DFEFF8"];
+        var top = new DockPanel();
+        var marker = new Border { Background = Ui.Brush(tints[palette]), CornerRadius = new CornerRadius(7),
+            Width = 29, Height = 29, Margin = new Thickness(0,0,8,0) };
+        var letter = Ui.Text(System.Globalization.StringInfo.GetNextTextElement(Profile.Label).ToUpperInvariant(),14,inks[palette],true);
+        letter.HorizontalAlignment = HorizontalAlignment.Center;
+        marker.Child = letter;
+        top.Children.Add(marker);
+        if (Who != null)
+        {
+            var badge = Ui.Tag(Who.Label, "#405779", "#EBEFF6");
+            DockPanel.SetDock(badge, Dock.Right);
+            badge.Margin = new Thickness(4,0,0,0);
+            top.Children.Add(badge);
+        }
+        var name = Ui.Text(Profile.Label, 16, bold:true);
+        name.ToolTip = Profile.Label;
+        top.Children.Add(name);
+        identity.Children.Add(top);
+        string line = Who?.Email is { Length: > 0 } address ? address :
+            SigningIn ? "브라우저에서 인증하세요" : Busy ? "계정을 확인하는 중" :
+            NeedsLogin ? "로그인하지 않음" : Who != null ? "Claude 구독" : "연결 대기";
+        var detail = Ui.Text(line, 13, "#435575");
+        detail.Margin = new Thickness(0,5,0,0);
+        detail.ToolTip = line + "\n" + Profile.Directory;
+        identity.Children.Add(detail);
+        bool stale = Error != null || NoCli;
+        string state = SigningIn ? "로그인 중…" : Launching ? "실행 준비 중…" :
+            Busy ? "한도 확인 중…" : NoCli ? "CLI 경로를 설정하세요" :
+            Error != null ? Error : Duplicate ? "같은 계정이 이미 연결됨" :
+            Checked is { } t ? t.LocalDateTime.ToString("HH:mm:ss") + " 확인" : "조회 대기";
+        if (stale && Checked != null) state = "이전 값 · " + Checked.Value.LocalDateTime.ToString("HH:mm") + " 확인";
+        var status = Ui.Text(state,12, stale || Duplicate ? "#A14916" : Sub);
+        status.Margin = new Thickness(0,4,0,0);
+        status.ToolTip = Error ?? state;
+        if (Error != null && Checked == null) { status.TextWrapping = TextWrapping.Wrap; status.MaxHeight = 38; }
+        identity.Children.Add(status);
+        for (int i=0; i<3; i++)
+        {
+            var g = gauges[i];
+            g.Children.Clear();
+            string key = i==0 ? "session" : i==1 ? "week" : "model";
+            var list = Limits.Where(v=>v.Key==key).ToList();
+            if (list.Count==0)
+            {
+                var none = Ui.Text(Limits.Count == 0 ? "—" : "정보 없음",13,Sub);
+                none.ToolTip = Limits.Count == 0 ? Error ?? "한도 데이터 대기 중" : "Claude Code가 이번 조회에 이 한도를 제공하지 않았습니다.";
+                g.Children.Add(none);
+            }
+            foreach (var limit in list) g.Children.Add(MakeGauge(limit, now, stale, showRemaining));
+        }
+        bool login = NeedsLogin;
+        Run.Background = Ui.Brush(login ? "#294FCE" : "#EAF0FE");
+        Run.BorderBrush = Ui.Brush(login ? "#294FCE" : "#D6E1FD");
+        Run.Foreground = Ui.Brush(login ? "#FFFFFF" : "#2649BC");
+        var launch = new StackPanel {Orientation=Orientation.Horizontal};
+        if (!login)
+            launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
+                Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
+        launch.Children.Add(new TextBlock {Text=SigningIn ? "인증 중" : login ? "로그인" : SessionBusy ? "사용 중" : Resume ? "이어서" : "실행", FontWeight=FontWeights.Bold });
+        Run.Content = launch;
+        Run.ToolTip = login ? "Claude 공식 로그인 창 열기" : SessionBusy ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." :
+            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 Claude Code 실행");
+        Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
+        More.IsEnabled = !SigningIn && !Launching;
+        AutomationProperties.SetName(Run, (string)Run.ToolTip);
+        AutomationProperties.SetName(More, Profile.Label + " 계정 메뉴");
+    }
+
+    static FrameworkElement MakeGauge(WindowLimit v, DateTimeOffset now, bool stale, bool showRemaining)
+    {
+        var box = new StackPanel { Margin = new Thickness(0,4,0,4) };
+        bool expired = v.Expired(now);
+        bool model = v.Key == "model";
+        string ink = stale || expired ? "#6D778B" : v.Left <= 10 ? "#B43244" : v.Left <= 25 ? "#AD540E" : "#087460";
+        string bar = stale ? "#9BA7BD" : v.Left <= 10 ? "#D84554" : v.Left <= 25 ? "#E88C32" : "#12A088";
+        string left = expired ? "—" : v.Percent;
+        string reset = v.ResetText(now,showRemaining);
+        string after = v.TimeLeft(now);
+        var line = new DockPanel();
+        var pct = Ui.Text(left,25,ink,true);
+        pct.Margin = new Thickness(0,0,7,0);
+        line.Children.Add(pct);
+        line.LastChildFill=false;
+        if (model || !showRemaining)
+        {
+            var hint = Ui.Text(model ? v.Name : after,12,Sub,model);
+            DockPanel.SetDock(hint,Dock.Right);
+            hint.Margin = new Thickness(0,5,1,0);
+            line.Children.Add(hint);
+        }
+        box.Children.Add(line);
+        box.Children.Add(new Strip(expired ? 0 : v.Left,bar){ Height=9, Margin=new Thickness(0,6,0,7) });
+        box.Children.Add(Ui.Text(reset,showRemaining ? 13 : 12,Sub));
+        string text = (v.Name=="" ? "" : v.Name+"\n") + (expired ? "재확인 필요" : "잔여 " + left) +
+            (v.Resets is { } dt ? "\n" + dt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss") + " 초기화" + (expired ? "" : " ("+after+")") : "") +
+            (stale ? "\n마지막 확인 시점의 값입니다." : "");
+        box.ToolTip=text;
+        AutomationProperties.SetName(box,text);
+        return box;
+    }
+}

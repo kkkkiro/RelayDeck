@@ -1,0 +1,206 @@
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+
+namespace RelayDeck;
+
+internal sealed partial class Dialog
+{
+    public static Conversation? Attach(MainWindow owner,Preferences settings)
+    {
+        var d=new Dialog(owner,"기존 세션 연결","이 대화 연결");
+        d.body.Children.Add(Info("먼저 원래 터미널에서 /exit로 종료하세요. 연결한 대화는 다음에 실행하는 계정의 Claude Code가 원본에 이어서 기록합니다."));
+        d.body.Children.Add(Caption("대화를 시작한 계정"));
+        var account=new ComboBox { Height=34,Padding=new Thickness(8,5,8,5), ItemsSource=settings.Profiles,DisplayMemberPath="Label" };
+        d.body.Children.Add(account);
+        d.body.Children.Add(Caption("작업 폴더의 최근 세션"));
+        var recent=new ComboBox { Height=34,Padding=new Thickness(8,5,8,5) };
+        d.body.Children.Add(recent);
+        d.body.Children.Add(Caption("세션 ID 또는 원본 .jsonl 파일 경로"));
+        var row=new DockPanel();
+        var browse=new Button { Content="찾기", Margin=new Thickness(8,0,0,0) };
+        DockPanel.SetDock(browse,Dock.Right);
+        row.Children.Add(browse);
+        var path=Input("");
+        row.Children.Add(path);
+        d.body.Children.Add(row);
+        d.body.Children.Add(Info("목록에 없는 경우 원본 설정 폴더의 projects 아래에서 파일을 선택하세요. 대화 내용은 새 계정의 요청에 포함될 수 있습니다."));
+        List<FileInfo> files=[];
+        account.SelectionChanged+=(_,_)=>{
+            path.Clear();
+            recent.Items.Clear();
+            files=[];
+            if(account.SelectedItem is Profile p)
+            {
+                try{files=Conversation.Recent(p.Directory,settings.Folder);}catch(IOException){}catch(UnauthorizedAccessException){}
+                recent.Items.Add(files.Count==0 ? "일치하는 대화 없음 · ID 또는 파일로 연결" : "최근 저장 시각과 ID로 선택");
+                foreach(var file in files)recent.Items.Add(file.LastWriteTime.ToString("yyyy-MM-dd  HH:mm:ss")+"     "+file.Name[..8]);
+                recent.SelectedIndex=0;
+            }
+        };
+        recent.SelectionChanged+=(_,_)=>{
+            if(recent.SelectedIndex>0 && recent.SelectedIndex<=files.Count)path.Text=files[recent.SelectedIndex-1].FullName;
+        };
+        if(settings.Profiles.Count>0)account.SelectedIndex=0;
+        browse.Click+=(_,_)=>{
+            var dlg=new OpenFileDialog { Title="Claude Code 대화 기록 선택",Filter="Claude Code 세션 (*.jsonl)|*.jsonl",CheckFileExists=true };
+            if(account.SelectedItem is Profile p)
+            {
+                var projects=Path.Combine(p.Directory,"projects");
+                if(Directory.Exists(projects))dlg.InitialDirectory=projects;
+            }
+            if(dlg.ShowDialog(d)==true) {recent.SelectedIndex=0;path.Text=dlg.FileName;}
+        };
+        Conversation? result=null;
+        d.accept.Click+=(_,_)=>{
+            try
+            {
+                var input=path.Text.Trim().Trim('"');
+                if(account.SelectedItem is not Profile p || input.Length==0){d.problem.Text="계정과 세션을 선택하세요.";return;}
+                string file;
+                if(Guid.TryParse(input,out var id))
+                {
+                    var matches=Conversation.Find(p.Directory,id).Take(2).ToList();
+                    if(matches.Count!=1){d.problem.Text="일치하는 원본 하나를 찾지 못했습니다. 파일을 직접 선택하세요.";return;}
+                    file=matches[0];
+                }
+                else
+                {
+                    if(!Path.IsPathFullyQualified(input) || !Guid.TryParseExact(Path.GetFileNameWithoutExtension(input),"D",out id))
+                    {d.problem.Text="정확한 세션 ID나 원본 파일을 선택하세요.";return;}
+                    file=Path.GetFullPath(input);
+                }
+                var existing=settings.Conversations.FirstOrDefault(s=>s.Id==id);
+                if(existing!=null)
+                {
+                    if(!Preferences.Same(existing.Folder,settings.Folder))
+                    {d.problem.Text="이미 다른 작업 폴더에 연결한 세션입니다.";return;}
+                    if(existing.Running()){d.problem.Text="현재 터미널에서 /exit로 먼저 종료하세요.";return;}
+                    if(existing.FileName!="" && File.Exists(existing.FileName) && !Preferences.Same(existing.FileName,file))
+                    {d.problem.Text="같은 ID의 다른 파일이 이미 연결되어 있습니다.";return;}
+                }
+                var s=new Conversation {Id=id,Origin=p.Directory,Folder=settings.Folder,FileName=file};
+                if(!s.Locate() || !Conversation.HasMessages(file)) {d.problem.Text="이 파일에서 이어갈 대화를 찾지 못했습니다.";return;}
+                s.Created=File.GetLastWriteTimeUtc(file);
+                result=s;
+                d.DialogResult=true;
+            }
+            catch {d.problem.Text="세션 파일 경로와 접근 권한을 확인하세요.";}
+        };
+        return d.ShowDialog()==true ? result : null;
+    }
+}
+
+public partial class MainWindow
+{
+    bool binding;
+    bool opening;
+    void Sessions()
+    {
+        binding=true;
+        var current=settings.Current();
+        bool running=current?.Running()==true;
+        Sharing.IsChecked=settings.Share;
+        Sharing.IsEnabled=!opening;
+        ChooseFolder.IsEnabled=!opening;
+        ConnectSession.IsEnabled=!opening && accounts.Count!=0;
+        SessionList.IsEnabled=!opening && settings.Share && settings.Folder.Length>0;
+        SessionList.Items.Clear();
+        SessionList.Items.Add(new ComboBoxItem {Content=settings.Share ? "＋  새 공유 대화 시작" : "계정별 새 대화"});
+        SessionList.SelectedIndex=0;
+        if(settings.Folder.Length>0)
+        {
+            foreach(var s in settings.Conversations.Where(s=>Preferences.Same(settings.Folder,s.Folder)).OrderByDescending(s=>s.Created))
+            {
+                var item=new ComboBoxItem { Content=s.Created.LocalDateTime.ToString("MM'/'dd  HH:mm")+"    ·    "+s.Short,Tag=s,
+                    ToolTip="세션 "+s.Id+"\n"+(s.FileName=="" ? s.Origin : s.FileName) };
+                SessionList.Items.Add(item);
+                if(current==s)SessionList.SelectedItem=item;
+            }
+        }
+        SessionList.ToolTip=current==null?"실행할 계정을 선택하면 새 대화가 시작됩니다.":"세션 "+current.Id+"\n"+current.FileName;
+        var source=settings.Profiles.FirstOrDefault(p=>p.Directory==(running ? current?.RunningProfile : current?.Origin))?.Label;
+        string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
+        SessionHint.Text=!settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
+            running ? label+"사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." :
+            current==null ? "이 폴더의 대화를 다른 계정에서도 이어갈 수 있습니다." :
+            label+"대화가 선택한 계정에 전달됩니다.";
+        SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");
+        foreach(var row in accounts)
+        {
+            row.SessionBusy=opening || running;
+            row.Resume=current!=null;
+        }
+        binding=false;
+        Repaint();
+    }
+    void ShareClick(object sender,RoutedEventArgs e)
+    {
+        settings.Share=Sharing.IsChecked==true;
+        Save();
+        Sessions();
+    }
+    void SessionChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(binding || !IsLoaded || settings.Folder.Length==0) return;
+        var s=(SessionList.SelectedItem as ComboBoxItem)?.Tag as Conversation;
+        if(s==null) settings.Selected.Remove(settings.Folder);
+        else settings.Selected[settings.Folder]=s.Id;
+        Save();
+        Sessions();
+    }
+    void ConnectClick(object sender,RoutedEventArgs e)
+    {
+        if(!Directory.Exists(settings.Folder) && !Pick())return;
+        var s=Dialog.Attach(this,settings);
+        if(s==null)return;
+        settings.Conversations.RemoveAll(other=>other.Id==s.Id);
+        settings.Conversations.Add(s);
+        settings.Selected[settings.Folder]=s.Id;
+        settings.Share=true;
+        Save();
+        Sessions();
+    }
+    void CheckSessions()
+    {
+        bool changed=false;
+        foreach(var s in settings.Conversations.Where(s=>s.Pid>0).ToArray())
+        {
+            if(s.Running())continue;
+            s.Pid=0;
+            s.RunningProfile="";
+            s.StartUtc=0;
+            changed=true;
+            bool first=s.FileName=="";
+            try
+            {
+                bool found=s.Locate();
+                if(first && (!found || !Conversation.HasMessages(s.FileName)))
+                {
+                    // Claude can exit before the first prompt. No transcript is removed.
+                    if(settings.Selected.GetValueOrDefault(s.Folder)==s.Id)settings.Selected.Remove(s.Folder);
+                    settings.Conversations.Remove(s);
+                }
+            }
+            catch(IOException){} catch(UnauthorizedAccessException){}
+        }
+        if(changed) {Save();Sessions();}
+    }
+    void StartTerminal(AccountRow row)
+    {
+        var existing=settings.Current();
+        Conversation? session=null;
+        string[] args=[];
+        if(settings.Share)
+        {
+            session=existing ?? new Conversation {Origin=row.Profile.Directory,Folder=settings.Folder};
+            args=session.Arguments(existing==null);
+        }
+        using var proc=cli!.Open(row.Profile,settings.Folder,args);
+        if(session==null)return;
+        session.Track(proc,row.Profile);
+        if(existing==null)settings.Conversations.Add(session);
+        settings.Selected[settings.Folder]=session.Id;
+        Save();
+    }
+}

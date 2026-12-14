@@ -1,0 +1,193 @@
+using Microsoft.Win32;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace RelayDeck;
+
+internal sealed partial class Dialog : Window
+{
+    readonly StackPanel body = new();
+    readonly TextBlock problem = Ui.Text("",13,"#AC362F");
+    readonly Button accept = new() { MinWidth=96, IsDefault=true };
+    readonly StackPanel bottom = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+    public Dialog(MainWindow owner, string title, string confirm)
+    {
+        Owner=owner;
+        Title=title;
+        Icon=owner.Icon;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        SizeToContent=SizeToContent.Height;
+        Width=Math.Min(500,SystemParameters.WorkArea.Width-20);
+        ResizeMode=ResizeMode.NoResize;
+        Background=Brushes.White;
+        FontFamily=owner.FontFamily;
+        FontSize=14;
+        TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+        Resources[typeof(Button)]=owner.FindResource(typeof(Button));
+        var outer = new StackPanel {Margin=new Thickness(26,23,26,24)};
+        outer.Children.Add(Ui.Text(title,21,bold:true));
+        outer.Children.Add(new ScrollViewer {
+            Content=body, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            MaxHeight=Math.Max(160,SystemParameters.WorkArea.Height-208),
+            Focusable=false
+        });
+        problem.TextWrapping=TextWrapping.Wrap;
+        problem.Margin=new Thickness(0,10,0,10);
+        outer.Children.Add(problem);
+        var cancel=new Button { IsCancel=true, Content="취소", Margin=new Thickness(0,0,9,0) };
+        bottom.Children.Add(cancel);
+        accept.Content=confirm;
+        accept.Style=(Style)owner.FindResource("Primary");
+        bottom.Children.Add(accept);
+        outer.Children.Add(bottom);
+        Content=outer;
+    }
+
+    static TextBlock Info(string s)
+    {
+        var t=Ui.Text(s,13,"#52627C");
+        t.Margin=new Thickness(0,8,0,0);
+        t.TextWrapping=TextWrapping.Wrap;
+        t.LineHeight=20;
+        return t;
+    }
+    static TextBox Input(string s) => new() { Text=s,Padding=new Thickness(8,6,8,6),BorderBrush=Ui.Brush("#BBC6D7"),
+        Foreground=Ui.Brush("#18243C"),Height=36,VerticalContentAlignment=VerticalAlignment.Center };
+    static TextBlock Caption(string s)
+    {
+        var c=Ui.Text(s,13,bold:true);
+        c.Margin=new Thickness(0,18,0,8);
+        return c;
+    }
+
+    public static string? Browse(Window owner, string path, string title)
+    {
+        var dlg = new OpenFolderDialog { Title=title, Multiselect=false };
+        if (Directory.Exists(path)) dlg.InitialDirectory=path;
+        return dlg.ShowDialog(owner)==true ? dlg.FolderName : null;
+    }
+
+    public static Profile? Edit(MainWindow owner, Preferences pref, Profile? old)
+    {
+        var d = new Dialog(owner, old==null ? "계정 추가" : "계정 이름 변경",old==null ? "추가 후 로그인" : "저장");
+        var label=Input(old?.Label ?? "");
+        label.MaxLength=36;
+        d.body.Children.Add(Caption("계정 이름"));
+        d.body.Children.Add(label);
+        d.body.Children.Add(Info("목록에서 구분하기 쉬운 이름을 입력하세요. 예) 개인, 회사"));
+        var link=new CheckBox { Content="기존 Claude Code 설정 폴더 연결",Margin=new Thickness(0,20,0,0), IsChecked=false };
+        var row=new DockPanel {Margin=new Thickness(0,10,0,0),Visibility=Visibility.Collapsed};
+        var browse=new Button {Content="찾기", Margin=new Thickness(8,0,0,0)};
+        DockPanel.SetDock(browse,Dock.Right);
+        row.Children.Add(browse);
+        var path=Input(old?.Directory ?? Preferences.DefaultConfig);
+        row.Children.Add(path);
+        var note=Info("새 설정 폴더를 만들고 Claude 공식 로그인 창을 엽니다. 비밀번호나 인증 코드를 이 앱에 입력할 필요가 없습니다.");
+        if(old==null)
+        {
+            d.body.Children.Add(link);
+            d.body.Children.Add(row);
+            d.body.Children.Add(note);
+            link.Checked+=(_,_)=>{
+                row.Visibility=Visibility.Visible;
+                d.accept.Content="연결";
+                note.Text="계정이 로그인된 .claude 등의 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.";
+            };
+            link.Unchecked+=(_,_)=>{
+                row.Visibility=Visibility.Collapsed;
+                d.accept.Content="추가 후 로그인";
+                note.Text="계정마다 별도 폴더를 사용합니다. Claude 공식 로그인 창에서 인증하세요.";
+            };
+            browse.Click+=(_,_)=>{
+                var dir=Browse(d,path.Text,"기존 Claude Code 계정 설정 폴더 선택");
+                if(dir!=null) path.Text=dir;
+            };
+        }
+        else
+        {
+            d.body.Children.Add(Caption("설정 폴더"));
+            path.IsReadOnly=true;
+            d.body.Children.Add(path);
+            d.body.Children.Add(Info("이름을 바꿔도 로그인 정보와 대화 기록은 유지됩니다."));
+        }
+        Profile? result=null;
+        d.Loaded+=(_,_)=>{label.Focus();label.SelectAll();};
+        d.accept.Click+=(_,_)=>{
+            try
+            {
+                string name=label.Text.Trim();
+                if(name=="" || name.Any(char.IsControl)) {d.problem.Text="계정 이름을 입력하세요."; return;}
+                if(pref.Profiles.Any(p=>p!=old && string.Equals(name,p.Label,StringComparison.OrdinalIgnoreCase)))
+                    {d.problem.Text="이미 사용 중인 계정 이름입니다.";return;}
+                string dir=old?.Directory ?? (link.IsChecked==true ? path.Text.Trim().Trim('"') : Preferences.NewDirectory());
+                if(old==null && link.IsChecked==true && (!Path.IsPathFullyQualified(dir) || !Directory.Exists(dir)))
+                    {d.problem.Text="기존 설정 폴더의 전체 경로를 선택하세요.";return;}
+                dir=Preferences.Normalize(dir);
+                if(pref.Profiles.Any(p=>p!=old && Preferences.Same(p.Directory,dir)))
+                    {d.problem.Text="이미 연결된 설정 폴더입니다.";return;}
+                if(old==null && link.IsChecked!=true) Directory.CreateDirectory(dir);
+                result=new(name,dir);
+                d.DialogResult=true;
+            }
+            catch { d.problem.Text="설정 경로와 폴더 접근 권한을 확인하세요."; }
+        };
+        return d.ShowDialog()==true ? result : null;
+    }
+
+    public static bool Configure(MainWindow owner, Preferences current, Claude? detected)
+    {
+        var d = new Dialog(owner,"대시보드 설정","적용");
+        d.body.Children.Add(Caption("한도 초기화 표시"));
+        var modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
+        RadioButton Option(string title,string sample,bool selected)
+        {
+            var choice=new RadioButton { Content=title, GroupName="ResetDisplay", IsChecked=selected,
+                VerticalContentAlignment=VerticalAlignment.Center, Padding=new Thickness(5,0,0,0) };
+            var cell=new StackPanel();
+            cell.Children.Add(choice);
+            var example=Ui.Text(sample,12,"#52627C");
+            example.Margin=new Thickness(21,3,0,0);
+            cell.Children.Add(example);
+            modes.Children.Add(cell);
+            return choice;
+        }
+        var remaining=Option("남은 시간","4일 3시간 남음",current.ShowRemainingTime);
+        Option("날짜와 시각","12/18 (금) 17:25 초기화",!current.ShowRemainingTime);
+        d.body.Children.Add(modes);
+        d.body.Children.Add(Caption("자동 새로고침"));
+        var selector = new ComboBox {Height=35, Padding=new Thickness(9,6,9,6)};
+        int[] options = [0,5,10,15,30];
+        foreach (int n in options) selector.Items.Add(n==0?"사용 안 함":n+"분마다");
+        selector.SelectedIndex=Array.IndexOf(options,current.Interval);
+        d.body.Children.Add(selector);
+        d.body.Children.Add(Caption("Claude Code 실행 파일"));
+        var row=new DockPanel();
+        var find=new Button {Content="찾기",Margin=new Thickness(8,0,0,0)};
+        DockPanel.SetDock(find,Dock.Right);
+        row.Children.Add(find);
+        var path=Input(current.Executable);
+        row.Children.Add(path);
+        d.body.Children.Add(row);
+        d.body.Children.Add(Info("비워 두면 자동으로 찾습니다. 직접 지정할 때는 공식 claude.exe를 선택하세요."));
+        var value=Input(detected?.Script ?? detected?.Exe ?? "실행 파일을 찾지 못했습니다.");
+        value.IsReadOnly=true;
+        d.body.Children.Add(Caption("현재 감지한 경로"));
+        d.body.Children.Add(value);
+        find.Click+=(_,_)=>{
+            var dlg=new OpenFileDialog {Title="Claude Code 실행 파일",Filter="Claude Code (claude.exe)|claude.exe|실행 파일 (*.exe)|*.exe"};
+            if(dlg.ShowDialog(d)==true) path.Text=dlg.FileName;
+        };
+        d.accept.Click+=(_,_)=>{
+            string custom=path.Text.Trim().Trim('"');
+            if(custom!="" && (Claude.Resolve(custom)==null || !Path.GetFileName(custom).Equals("claude.exe",StringComparison.OrdinalIgnoreCase)))
+            {d.problem.Text="설치된 claude.exe 파일의 전체 경로를 확인하세요.";return;}
+            current.Interval=options[selector.SelectedIndex];
+            current.ShowRemainingTime=remaining.IsChecked==true;
+            current.Executable=custom;
+            d.DialogResult=true;
+        };
+        return d.ShowDialog()==true;
+    }
+}
