@@ -16,7 +16,6 @@ internal sealed record RelaySignal(Guid Session,string Kind,string Model,string 
             "UserPromptSubmit"=>"prompt",
             "PostModelSwitch"=>"model",
             "Stop"=>"done",
-            "Interrupt"=>"other",
             "StopFailure" when data.Str("error")=="rate_limit"=>"limit",
             "StopFailure"=>"other",
             _=>""
@@ -32,7 +31,8 @@ internal sealed record RelaySignal(Guid Session,string Kind,string Model,string 
     public static string Settings(Guid channel,string exe)
     {
         var entries=new Dictionary<string,object>();
-        foreach(string name in new[]{"SessionStart","UserPromptSubmit","PostModelSwitch","Stop","StopFailure","Interrupt"})
+        // Keep the event list compatible with 2.1.310. Unknown hooks block interactive startup.
+        foreach(string name in new[]{"SessionStart","UserPromptSubmit","PostModelSwitch","Stop","StopFailure"})
             entries[name]=new[]{new {hooks=new[]{new {type="command",command=exe,
                 args=new[]{"--relay-event",channel.ToString("N")},timeout=4}}}};
         return JsonSerializer.Serialize(new {hooks=entries});
