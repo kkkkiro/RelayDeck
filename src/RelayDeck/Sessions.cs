@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace RelayDeck;
 
@@ -57,7 +56,7 @@ internal sealed class Conversation : RunningTerminal
         if(Running())throw new InvalidOperationException("이 세션을 실행 중인 터미널에서 /exit로 종료해 주세요.");
         if(create && FileName.Length==0)return ["--session-id",Id.ToString("D")];
         if(!Locate())throw new FileNotFoundException("원본 세션 파일을 찾을 수 없습니다. 다른 세션을 선택하거나 새 대화를 시작하세요.");
-        if(!HasMessages(FileName))throw new InvalidDataException("이어갈 메시지가 없습니다. 새 공유 대화를 선택하세요.");
+        if(!HasMessages(FileName))throw new InvalidDataException("이어갈 메시지가 없습니다. 다른 세션을 선택하거나 ‘새 대화’를 누르세요.");
         return ["--resume",FileName];
     }
     public static bool HasMessages(string path)
@@ -87,15 +86,5 @@ internal sealed class Conversation : RunningTerminal
             var candidate=Path.Combine(dir,id.ToString("D")+".jsonl");
             if(File.Exists(candidate))yield return candidate;
         }
-    }
-    public static List<FileInfo> Recent(string config,string folder)
-    {
-        var project=Regex.Replace(Preferences.Normalize(folder),"[^a-zA-Z0-9]","-");
-        if(project.Length>200)return [];
-        var dir=Path.Combine(config,"projects",project);
-        if(!Directory.Exists(dir))return [];
-        return new DirectoryInfo(dir).EnumerateFiles("*.jsonl",Readable)
-            .Where(f=>f.Length>0 && Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name),"D",out _))
-            .OrderByDescending(f=>f.LastWriteTimeUtc).Take(40).ToList();
     }
 }

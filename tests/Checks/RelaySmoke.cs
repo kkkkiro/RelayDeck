@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external" or "library" or "workspace" or "recovery"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -34,6 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
+        if(mode is "library" or "workspace" or "recovery")return LibrarySmoke.Run(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
@@ -282,6 +283,12 @@ internal static class RelaySmoke
             var reset=DateTimeOffset.UtcNow.AddMinutes(name=="C" ? 15 : 120);
             Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
+            return 0;
+        }
+        if(mode is "workspace" or "library" or "recovery")
+        {
+            File.WriteAllLines(Path.Combine(root,"command"),[name,Environment.CurrentDirectory,..args]);
+            for(int i=0;i<150 && !File.Exists(Path.Combine(root,"finished"));i++)Thread.Sleep(100);
             return 0;
         }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;

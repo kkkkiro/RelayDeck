@@ -23,7 +23,8 @@ public partial class MainWindow
         var current=settings.Current();
         var watch=current==null ? null : watches.GetValueOrDefault(current.Id);
         string priority=Ui.SwitchPriority(settings.PreferSoonestReset);
-        RelayText.Text=!settings.Share ? "세션 공유를 켜면 자동 전환을 사용할 수 있습니다." :
+        RelayText.Text=!settings.Share ? "모든 세션 공유를 켜면 자동 전환을 사용할 수 있습니다." :
+            Outside(current)!=null ? "외부에서 열린 대화입니다. 해당 창을 닫고 이곳에서 이어가면 자동 전환을 사용할 수 있습니다." :
             relayMessage!="" ? relayMessage :
             count<2 ? "설정에서 로그인한 계정을 2개 이상 선택하세요." :
             watch!=null && Active(watch) ? watch.Confirmed
