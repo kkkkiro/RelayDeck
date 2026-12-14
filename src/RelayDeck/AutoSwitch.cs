@@ -15,16 +15,8 @@ public partial class MainWindow
 
     void UpdateRelay()
     {
-        LaunchLabel.Text=settings.TerminalMode ? "자동 전환" : "Claude Desktop";
-        if(!settings.TerminalMode)
-        {
-            RelayPanel.Visibility=Visibility.Visible;
-            CancelRelay.Visibility=Visibility.Collapsed;
-            RelayText.Text="앱에 로그인된 계정으로 열립니다. 계정별 실행과 자동 전환은 설정에서 터미널을 선택하면 사용할 수 있습니다.";
-            return;
-        }
-        RelayPanel.Visibility=settings.AutoSwitch ? Visibility.Visible : Visibility.Collapsed;
-        if(!settings.AutoSwitch)return;
+        RelayPanel.Visibility=settings.TerminalMode && settings.AutoSwitch ? Visibility.Visible : Visibility.Collapsed;
+        if(!settings.TerminalMode || !settings.AutoSwitch)return;
         CancelRelay.Visibility=watches.Values.Any(w=>w.Pending) ? Visibility.Visible : Visibility.Collapsed;
         int count=accounts.Where(a=>RelayPolicy.Allowed(settings,a.Profile,a.Who))
             .Select(a=>a.Who!.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count();

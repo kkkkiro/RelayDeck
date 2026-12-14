@@ -10,6 +10,9 @@ public partial class MainWindow : Window
 {
     readonly Preferences settings;
     readonly string storageRoot;
+    readonly DesktopSessions desktopSessions;
+    readonly string? testRoot;
+    internal string? DesktopExecutable { get; init; }
     internal string NewProfileDirectory()=>Path.Combine(storageRoot,"Profiles",Guid.NewGuid().ToString("N"));
     readonly List<AccountRow> accounts = [];
     readonly CancellationTokenSource closed = new();
@@ -32,6 +35,8 @@ public partial class MainWindow : Window
     {
         settings=options;
         storageRoot=dataRoot??Preferences.Root;
+        testRoot=dataRoot;
+        desktopSessions=new(storageRoot);
         InitializeComponent();
         var area=SystemParameters.WorkArea;
         scale=preview ? 1 : Math.Min(1,Math.Min((area.Width-24)/970,(area.Height-55)/485));
@@ -66,7 +71,7 @@ public partial class MainWindow : Window
 
     void Fit(bool initial)
     {
-        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(!settings.TerminalMode||settings.AutoSwitch?40:0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
+        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(settings.TerminalMode ? settings.AutoSwitch?40:0 : -48)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
         if(WindowState==WindowState.Normal && (initial||Height<desired))
         {
             Height=desired;
@@ -76,7 +81,7 @@ public partial class MainWindow : Window
     void Insert(Profile p)
     {
         var r=new AccountRow(p,accounts.Count);
-        r.Run.Click+=async (_,_)=>{ if(r.NeedsLogin) await SignIn(r); else await Launch(r); };
+        r.Run.Click+=async (_,_)=>{ if(r.NeedsLogin && !r.OpenDesktop) await SignIn(r); else await Launch(r); };
         r.More.Click+=(_,_)=>Menu(r);
         r.Paint(Now,settings.ShowRemainingTime);
         accounts.Add(r);
@@ -173,8 +178,8 @@ public partial class MainWindow : Window
         ClockLabel.Text="PC 현지 시각  " + now.LocalDateTime.ToString("M'/'d  HH:mm");
         IntervalLabel.Text=settings.Interval==0 ? "수동 새로고침" : settings.Interval+"분마다 자동 조회";
         string msg=!saved ? "설정을 저장하지 못했습니다. 폴더 접근 권한을 확인하세요." :
-            cli==null && !updating ? "Claude Code를 찾지 못했습니다. 위의 설정 버튼에서 claude.exe를 선택하세요." :
-            settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
+            cli==null && !updating ? "한도 조회용 CLI를 찾지 못했습니다. 설정에서 claude.exe를 선택하세요." :
+            settings.TerminalMode && settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
             accounts.Any(r=>r.Error!=null && r.Checked!=null) ? "일부 계정을 새로 확인하지 못했습니다. 회색 막대는 마지막으로 확인된 값입니다." : "";
         NoticeText.Text=msg;
         Notice.Visibility=msg=="" ? Visibility.Collapsed : Visibility.Visible;
@@ -192,8 +197,8 @@ public partial class MainWindow : Window
             try { version=await cli.Version(closed.Token); }
             catch (Exception) { if(closed.IsCancellationRequested) return; }
         }
-        CliLabel.Text=cli==null ? "Claude Code 미연결" : "Claude Code "+version;
-        CliLabel.ToolTip=cli?.Script??cli?.Exe;
+        CliLabel.Text=cli==null ? "한도 조회 미연결" : "한도 조회 연결됨";
+        CliLabel.ToolTip="Claude Code "+version+"\n"+(cli?.Script??cli?.Exe);
         CliDot.Fill=Ui.Brush(cli==null ? "#C86A14" : "#087460");
         foreach(var r in accounts) r.NoCli=cli==null;
         updating=false;
@@ -280,10 +285,10 @@ public partial class MainWindow : Window
 
     async Task Launch(AccountRow r)
     {
-        if(cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
+        if(r.Launching || r.SigningIn || opening || settings.TerminalMode && (cli==null || r.Who==null)) return;
         var intended=r.Who;
         if(!accounts.Contains(r) || r.SessionBusy) return;
-        if(!Directory.Exists(settings.Folder))
+        if(settings.TerminalMode && !Directory.Exists(settings.Folder))
         {
             SessionHint.Text="새 작업은 ‘폴더 선택’, 기존 대화는 ‘기존 세션 연결’을 누르세요.";
             ChooseFolder.Focus();
@@ -296,7 +301,14 @@ public partial class MainWindow : Window
         {
             await SyncLinks();
             if(closed.IsCancellationRequested)return;
-            var auth=await cli.Check(r.Profile,closed.Token);
+            if(!settings.TerminalMode)
+            {
+                var profile=desktopProfiles.SingleOrDefault(p=>Preferences.Same(p.Config,r.Profile.Directory));
+                if(profile==null)throw new InvalidOperationException("이 계정과 일치하는 Claude Desktop 프로필을 찾지 못했습니다. Desktop의 계정과 조직을 확인하세요.");
+                profile.Launch(intended?.Email??"",DesktopExecutable);
+                return;
+            }
+            var auth=await cli!.Check(r.Profile,closed.Token);
             if(auth.User==null || auth.User!=intended || auth.User!=r.Who)
             {
                 r.Update(auth,Now);
@@ -304,12 +316,12 @@ public partial class MainWindow : Window
                 await Fetch(r);
                 return;
             }
-            await StartSession(r);
+            StartSession(r);
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException)
         { Warn(ex.Message); }
-        catch { Warn("Claude Code를 실행하지 못했습니다. 계정, 작업 폴더 및 CLI 경로를 확인하세요."); }
+        catch { Warn(settings.TerminalMode ? "Claude Code를 실행하지 못했습니다. 계정, 작업 폴더 및 CLI 경로를 확인하세요." : "Claude Desktop 앱을 열지 못했습니다. 설치 상태를 확인하세요."); }
         finally
         {
             r.Launching=false;
@@ -363,7 +375,7 @@ public partial class MainWindow : Window
         for(int i=0;i<readouts.Length;i++) {accounts[i].Update(readouts[i],t);accounts[i].Paint(t,settings.ShowRemainingTime);}
         UpdateLabels(t);
         Notice.Visibility=Visibility.Collapsed;
-        CliLabel.Text="Claude Code 2.1.310";
+        CliLabel.Text="한도 조회 연결됨";
         LastUpdate.Text="예시 데이터    ·    최근 조회  "+t.LocalDateTime.ToString("HH:mm:ss");
     }
 }

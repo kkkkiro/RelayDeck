@@ -64,14 +64,6 @@ internal sealed class Conversation : RunningTerminal
         if(!Locate())throw new FileNotFoundException("원본 세션 파일을 찾을 수 없습니다. 다른 세션을 선택하거나 새 대화를 시작하세요.");
         if(!HasMessages(FileName))throw new InvalidDataException("이어갈 메시지가 없습니다. 새 공유 대화를 선택하세요.");
     }
-    public void ValidateDesktopResume(Profile profile)
-    {
-        ValidateResume();
-        // Desktop accepts only an ID, so never let an unrelated file with that ID win.
-        var files=Find(profile.Directory,Id).Take(2).ToArray();
-        if(files.Length!=1 || !TranscriptLinks.SameFile(files[0],FileName))
-            throw new InvalidOperationException("선택한 계정에서 같은 세션을 확인할 수 없습니다. 원본 계정에서 열거나 세션 공유 상태를 확인하세요.");
-    }
     public static bool HasMessages(string path)
     {
         using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);

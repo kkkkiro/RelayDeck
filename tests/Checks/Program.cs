@@ -70,16 +70,12 @@ internal static class Program
                     if(request.Contains("get_usage") && request.Contains("control_request") && !request.Contains("prompt") && args.Contains("--safe-mode") && args.Contains("--no-session-persistence"))
                         Console.WriteLine("""{"type":"control_response","response":{"request_id":"dashboard","subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":42,"resets_at":"2030-01-01T03:25:00Z"}]}}}}""");
                 }
-                else if(args is ["--desktop"])
-                {
-                    File.WriteAllText(stamp,"desktop rejected");
-                    return 1;
-                }
                 else File.WriteAllLines(stamp,[Environment.CurrentDirectory,string.Join(' ',args),Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")??"clean"]);
                 return 0;
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
             if(args is ["link-audit"])return LinkChecks.Audit(Preferences.Load(Preferences.Root).Profiles);
+            if(args is ["desktop-audit"])return DesktopChecks.Audit();
             if (args is ["activity"])
             {
                 var profiles=Preferences.Load(Preferences.Root).Profiles;
@@ -90,6 +86,7 @@ internal static class Program
             Evaluate();
             ActivityChecks();
             LinkChecks.Run(Assert);
+            DesktopChecks.Run(Assert);
             LoginChecks();
             RelayChecks();
             LaunchTest().GetAwaiter().GetResult();
@@ -197,21 +194,6 @@ internal static class Program
             await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert(File.ReadAllLines(stampB)[1]=="--resume "+transcript,"account B receives exact A transcript path");
             Assert(File.ReadAllLines(transcript).Length==2,"launcher leaves history intact");
-            bool rejected=false;
-            try {await cli.OpenDesktop(b,work,null,CancellationToken.None);}
-            catch(InvalidOperationException e){rejected=e.Message.Contains("Claude Desktop");}
-            Assert(rejected && File.ReadAllText(stampB)=="desktop rejected","Desktop failure reported without a terminal fallback");
-            session.ValidateDesktopResume(a);
-            var collision=Directory.CreateDirectory(Path.Combine(b.Directory,"projects",encoded));
-            File.Copy(transcript,Path.Combine(collision.FullName,Path.GetFileName(transcript)));
-            bool conflicting=false;
-            try {session.ValidateDesktopResume(b);}catch(InvalidOperationException){conflicting=true;}
-            Assert(conflicting,"Desktop refuses a different file with the same ID");
-            var other=Directory.CreateDirectory(Path.Combine(a.Directory,"projects","other"));
-            File.Copy(transcript,Path.Combine(other.FullName,Path.GetFileName(transcript)));
-            bool ambiguous=false;
-            try {session.ValidateDesktopResume(a);}catch(InvalidOperationException){ambiguous=true;}
-            Assert(ambiguous,"Desktop refuses an ambiguous session ID");
             session.FileName=Path.Combine(b.Directory,session.Id+".jsonl");
             bool missing=false;
             try {session.Arguments(false);} catch(FileNotFoundException){missing=true;}
@@ -468,16 +450,16 @@ internal static class Program
         string[] labels=["스튜디오","개인 작업","개발 팀","연구실","새 계정"];
         void Draw(string file,int number,int width,int height)
         {
-            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
+            var settings=new Preferences {TerminalMode=file=="terminal",Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
             for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
-            if(file is "preview" or "calendar")
+            if(file is "preview" or "calendar" or "terminal")
             {
                 settings.AutoSwitch=file=="preview";
                 settings.PreferSoonestReset=file=="preview";
                 foreach(var p in settings.Profiles.Take(3))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
                 var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
                     Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
-                if(file=="preview")
+                if(file is "preview" or "terminal")
                 {
                     using var proc=System.Diagnostics.Process.GetCurrentProcess();
                     s.Track(proc,settings.Profiles[2]);
@@ -487,8 +469,14 @@ internal static class Program
             }
             var win=new MainWindow(settings,true);
             win.Preview(rows[..number],t);
-            if(file=="preview")win.LinkStatus.Text="● 세션 128개 공유 중";
+            if(file=="preview")win.LinkStatus.Text="● 계정 4개 · 세션 128개 공유 중";
             if(file=="preview")
+            {
+                Assert(win.TerminalFolder.Visibility==Visibility.Collapsed && win.ConnectSession.Visibility==Visibility.Collapsed &&
+                    win.SessionList.Visibility==Visibility.Collapsed && win.Rows.Children.Cast<AccountRow>().All(r=>r.Run.IsEnabled && !r.Resume),
+                    "Desktop ignores legacy terminal selections, folder controls and locks");
+            }
+            if(file=="terminal")
             {
                 var owner=(AccountRow)win.Rows.Children[2];
                 var origin=(AccountRow)win.Rows.Children[0];
@@ -519,7 +507,8 @@ internal static class Program
             enc.Save(stream);
             Assert(stream.Length>4000,file+" off-screen UI");
         }
-        Draw("preview",4,1120,872);
+        Draw("preview",4,1120,782);
+        Draw("terminal",4,1120,830);
         Draw("calendar",4,1120,830);
         Draw("narrow",5,906,958);
         Draw("empty",0,1000,472);

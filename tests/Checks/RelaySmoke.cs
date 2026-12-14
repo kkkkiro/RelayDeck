@@ -11,7 +11,6 @@ using System.Windows.Media.Imaging;
 internal static class RelaySmoke
 {
     [DllImport("kernel32.dll")] static extern bool FreeConsole();
-    [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
@@ -140,7 +139,12 @@ internal static class RelaySmoke
         var original=Path.Combine(directory.FullName,id+".jsonl");
         File.WriteAllText(original,JsonSerializer.Serialize(new {type="user",cwd=root,sessionId=id}));
         var second=Path.Combine(opts.Profiles[1].Directory,"projects","sample",id+".jsonl");
-        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,TerminalStyle=ProcessWindowStyle.Hidden};
+        var desktops=DesktopChecks.Setup(root,opts.Profiles);
+        string card="local_"+Guid.NewGuid();
+        string Record(DesktopProfile profile)=>Path.Combine(profile.Cards,card+".json");
+        File.WriteAllText(Record(desktops[0]),JsonSerializer.Serialize(new{recordKind="ccd",sessionId=card,cliSessionId=id,cwd=root}));
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,
+            TerminalStyle=ProcessWindowStyle.Hidden,DesktopExecutable=Environment.ProcessPath!};
         async Task Wait(Func<bool> condition,string message)
         {
             for(int i=0;i<90;i++){if(condition())return;await Task.Delay(100);}
@@ -161,7 +165,26 @@ internal static class RelaySmoke
             try
             {
                 var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
-                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled && File.Exists(second),"no session links");
+                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled,"no accounts");
+                if(!opts.TerminalMode)
+                {
+                    Toggle(false);
+                    await Wait(()=>window.Sharing.IsEnabled && !opts.SharingEnabled,"Desktop sharing still enabled");
+                    if(!opts.Share || File.Exists(second) || !desktops.All(p=>File.Exists(Record(p))))
+                        throw new Exception("Desktop toggle changed the terminal or removed records");
+                    Toggle(true);
+                    await Wait(()=>window.Sharing.IsEnabled && opts.SharingEnabled,"Desktop sync did not restart");
+                    if(!desktops.All(p=>File.Exists(Record(p))) || !window.LinkStatus.Text.Contains("세션 1개 공유 중") ||
+                        window.TerminalFolder.IsVisible || window.ConnectSession.IsVisible || window.SessionList.IsVisible)
+                        throw new Exception("missing Desktop cards or terminal controls still visible");
+                    rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"desktop-open")),"Desktop launch failed");
+                    if(opts.Folder!="" || opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
+                       File.ReadAllText(Path.Combine(root,"desktop-open"))!="--user-data-dir="+desktops[1].Data)
+                        throw new Exception("Desktop launched the wrong profile or prompted for a folder");
+                    File.WriteAllText(report,"Desktop account B opened directly, no work folder, all Code records present\nPASS\n");
+                    app.Shutdown(0);return;
+                }
                 if(!TranscriptLinks.SameFile(original,second) || opts.Folder!="" || opts.Conversations.Count!=0)
                     throw new Exception("sharing altered launch selection");
                 Toggle(false);
@@ -190,20 +213,6 @@ internal static class RelaySmoke
                     throw new Exception("manual connection did not restore original project and ID");
                 rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await Wait(()=>File.Exists(Path.Combine(root,"resumed")),"no resume");
-                if(!opts.TerminalMode)
-                {
-                    await Wait(()=>!rows[1].Launching,"Desktop helper did not exit");
-                    if(rows[1].OwnsSession || opts.Current()?.Pid!=0 || window.LaunchLabel.Text!="Claude Desktop" ||
-                        File.ReadAllText(Path.Combine(root,"resumed"))!=id.ToString("D"))throw new Exception("wrong Desktop resume");
-                    window.SessionList.SelectedIndex=0;
-                    rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"new")),"no Desktop dispatch");
-                    if(opts.Current()!=null || opts.Conversations.Count!=1 || opts.Independent.Count!=0 ||
-                        rows.Any(r=>r.Activity.Total!=0))throw new Exception("phantom session");
-                    File.WriteAllText(report,"Desktop new and resume by ID, no console, no terminal or fake session\nPASS\n");
-                    app.Shutdown(0);
-                    return;
-                }
                 if(!rows[1].OwnsSession || opts.Current()?.RunningProfile!=opts.Profiles[1].Directory)
                     throw new Exception("wrong profile");
                 File.WriteAllText(report,"Native links, sharing off/on, attach without folder dialog, resume from B\nPASS\n");
@@ -386,17 +395,13 @@ internal static class RelaySmoke
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
             return 0;
         }
-        if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
         if(mode=="desktop")
         {
-            if(name!="B" || GetConsoleWindow()!=IntPtr.Zero || Console.IsInputRedirected ||
-                Console.IsOutputRedirected || Console.IsErrorRedirected)return 9;
-            if(args is ["--desktop"])File.WriteAllText(Path.Combine(root,"new"),"");
-            else if(args is ["--desktop","--resume",var id] && Guid.TryParseExact(id,"D",out _))
-                File.WriteAllText(Path.Combine(root,"resumed"),id);
-            else return 10;
+            if(args.Length!=1 || !args[0].StartsWith("--user-data-dir="))return 9;
+            File.WriteAllText(Path.Combine(root,"desktop-open"),args[0]);
             return 0;
         }
+        if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
         if(mode=="links" && name=="B" && args is ["--resume",var file])
         {
             var alias=Path.Combine(profile,"projects","sample",Path.GetFileName(file));

@@ -59,6 +59,9 @@ internal sealed class AccountRow : Border
     public bool TerminalMode { get; set; }
     public bool SessionBusy { get; set; }
     public bool OwnsSession { get; set; }
+    public bool DesktopOpen { get; set; }
+    public bool DesktopConnected { get; set; }
+    public bool OpenDesktop=>!TerminalMode && DesktopConnected;
     public SessionActivity Activity { get; set; }
     public bool Resume { get; set; }
     public bool NoCli { get; set; }
@@ -110,7 +113,7 @@ internal sealed class AccountRow : Border
 
     void Highlight()
     {
-        bool running=Activity.Total>0;
+        bool running=Activity.Total>0 || DesktopOpen;
         indicator.Visibility=running ? Visibility.Visible : Visibility.Collapsed;
         Background=running ? Ui.Brush(IsMouseOver ? "#E3F7F0" : "#EFFBF6") :
             IsMouseOver ? Ui.Brush("#F9FBFF") : Brushes.Transparent;
@@ -171,12 +174,12 @@ internal sealed class AccountRow : Border
         status.ToolTip = Error ?? state;
         if (Error != null && Checked == null) { status.TextWrapping = TextWrapping.Wrap; status.MaxHeight = 38; }
         var footer=new DockPanel {Margin=new Thickness(0,4,0,0)};
-        if(Activity.Total>0)
+        if(Activity.Total>0 || DesktopOpen)
         {
-            var label=Activity.Total==1 ? "● 실행 중" : $"● 실행 중 {Activity.Total}개";
+            var label=Activity.Total<=1 ? "● 실행 중" : $"● 실행 중 {Activity.Total}개";
             var badge=Ui.Tag(label,"#07644E","#C9F2E4");
             badge.Margin=new Thickness(0,0,8,0);
-            string hint=$"{Profile.Label} · Claude Code 세션 {Activity.Total}개 실행 중";
+            string hint=Activity.Total==0 ? $"{Profile.Label} · Claude Desktop 실행 중" : $"{Profile.Label} · Code 세션 {Activity.Total}개 실행 중";
             if(Activity.Desktop>0)hint+=$"\nClaude Desktop에서 연 세션 {Activity.Desktop}개 포함";
             if(OwnsSession)hint+="\n현재 선택한 공유 대화를 이 계정에서 실행하고 있습니다.";
             badge.ToolTip=hint;
@@ -199,7 +202,7 @@ internal sealed class AccountRow : Border
             }
             foreach (var limit in list) g.Children.Add(MakeGauge(limit, now, stale, showRemaining));
         }
-        bool login = NeedsLogin;
+        bool login = NeedsLogin && !OpenDesktop;
         Run.Background = Ui.Brush(login ? "#294FCE" : "#EAF0FE");
         Run.BorderBrush = Ui.Brush(login ? "#294FCE" : "#D6E1FD");
         Run.Foreground = Ui.Brush(login ? "#FFFFFF" : "#2649BC");
@@ -208,13 +211,14 @@ internal sealed class AccountRow : Border
             launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
                 Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
         string action=SigningIn ? "인증 중" : login ? "로그인" : Launching ? "준비 중" :
-            OwnsSession ? "실행 중" : Resume ? "이어서" : !TerminalMode ? "앱 열기" : Activity.Total>0 ? "새 창" : "실행";
+            !TerminalMode ? DesktopOpen ? "앱 보기" : "앱 열기" : OwnsSession ? "실행 중" : Resume ? "이어서" : Activity.Total>0 ? "새 창" : "실행";
         launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ? "현재 대화를 연 창을 먼저 닫거나 다른 세션을 선택하세요." :
-            !TerminalMode ? Profile.Label+" · Claude Desktop에서 "+(Resume ? "선택한 대화 이어가기" : "새 대화 열기")+" (앱 로그인 유지)" :
+            !TerminalMode ? Profile.Label+" 계정의 Claude Desktop 열기 · Code 탭에서 대화를 선택하세요." :
             Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 Claude Code 새 창 열기");
-        Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
+        Run.IsEnabled = !SigningIn && !Launching && (OpenDesktop ? !SessionBusy :
+            !NoCli && (login ? !Busy : Who != null && !SessionBusy));
         More.IsEnabled = !SigningIn && !Launching;
         AutomationProperties.SetName(Run, (string)Run.ToolTip);
         AutomationProperties.SetName(More, Profile.Label + " 계정 메뉴");

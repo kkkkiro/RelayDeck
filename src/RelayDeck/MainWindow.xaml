@@ -82,7 +82,7 @@
           </Grid>
           <TextBlock Text="RelayDeck" FontWeight="Bold" FontSize="21" Margin="11,-2,0,0" VerticalAlignment="Center"/>
           <Border Width="1" Background="#DAE0EA" Height="19" Margin="17,0"/>
-          <TextBlock Text="Claude Code" FontWeight="SemiBold" FontSize="15" Foreground="#546078" VerticalAlignment="Center"/>
+        <TextBlock x:Name="AppName" Text="Claude Desktop" FontWeight="SemiBold" FontSize="15" Foreground="#546078" VerticalAlignment="Center"/>
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <TextBlock x:Name="LastUpdate" Style="{StaticResource Sub}" Margin="0,0,15,0" AutomationProperties.LiveSetting="Polite"/>
@@ -119,27 +119,29 @@
     </DockPanel>
     <Border Grid.Row="2" Background="#E8EDF6" CornerRadius="10" Margin="32,0,32,16" Padding="17,10,10,10">
       <StackPanel>
-      <DockPanel>
+      <DockPanel x:Name="TerminalFolder">
         <Button x:Name="ChooseFolder" Content="폴더 선택" DockPanel.Dock="Right" Height="31" Padding="12,0"
                 Click="ChooseClick" Margin="10,0,0,0"/>
-        <TextBlock x:Name="LinkStatus" DockPanel.Dock="Right" FontSize="13" FontWeight="SemiBold"
-                   Foreground="#087460" Margin="12,0,4,0" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
         <Path VerticalAlignment="Center" Data="M1,4 Q1,2 3,2 L8,2 11,5 19,5 Q21,5 21,7 L21,16 Q21,18 19,18 L3,18 Q1,18 1,16 Z M1,8 L21,8"
               StrokeThickness="1.5" Stroke="#405881" StrokeLineJoin="Round" Fill="#F6F9FF"/>
         <TextBlock Text="작업 폴더" Margin="10,0,15,0" VerticalAlignment="Center" FontSize="13" FontWeight="Bold"/>
         <Border Width="1" Height="14" Background="#C5CFE2" Margin="0,0,14,0"/>
         <TextBlock x:Name="Folder" FontSize="14" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#405276"/>
       </DockPanel>
-      <Border Height="1" Background="#D4DDEB" Margin="0,9,0,9"/>
+      <Border x:Name="TerminalDivider" Height="1" Background="#D4DDEB" Margin="0,9,0,9"/>
       <DockPanel>
         <CheckBox x:Name="Sharing" Content="세션 공유" VerticalAlignment="Center" VerticalContentAlignment="Center"
                   FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="모든 등록 계정의 세션 파일을 연결합니다. Claude Code의 /resume에서도 같은 프로젝트의 대화를 볼 수 있습니다."/>
+        <Button x:Name="RefreshCards" DockPanel.Dock="Right" Content="목록 맞추기" Height="31" Padding="12,0"
+                Click="SyncClick" Margin="12,0,0,0" ToolTip="열려 있는 Desktop은 유지하고 닫힌 계정의 Code 목록을 갱신합니다."/>
+        <TextBlock x:Name="LinkStatus" DockPanel.Dock="Right" FontSize="13" FontWeight="SemiBold"
+                   Foreground="#087460" Margin="12,0,4,0" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
         <Button x:Name="ConnectSession" Content="기존 세션 연결" DockPanel.Dock="Right" Height="31" Padding="12,0"
                 Click="ConnectClick" Margin="10,0,0,0"/>
         <ComboBox x:Name="SessionList" Height="31" Width="255" Margin="16,0,13,0" FontSize="13"
                   Padding="8,4" Background="White" BorderBrush="#CCD7EB" VerticalContentAlignment="Center"
                   AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged"/>
-        <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
+        <TextBlock x:Name="SessionHint" FontSize="13" Margin="12,0,0,0" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
       </DockPanel>
       <DockPanel x:Name="RelayPanel" Visibility="Collapsed" Margin="0,8,0,0">
         <Button x:Name="CancelRelay" Content="전환 취소" DockPanel.Dock="Right" Height="29" Padding="12,0"
@@ -171,7 +173,7 @@
             <TextBlock Text="5시간" Grid.Column="1" Style="{StaticResource ColHeader}"/>
             <TextBlock Text="주간 전체" Grid.Column="2" Style="{StaticResource ColHeader}"/>
             <TextBlock Text="모델별 주간" Grid.Column="3" Style="{StaticResource ColHeader}"/>
-            <TextBlock Text="Claude Code" Grid.Column="4" Style="{StaticResource ColHeader}" Margin="6,0,0,0"/>
+            <TextBlock x:Name="LaunchHeading" Text="Claude Desktop" Grid.Column="4" Style="{StaticResource ColHeader}" Margin="6,0,0,0"/>
           </Grid>
         </Border>
         <Grid>

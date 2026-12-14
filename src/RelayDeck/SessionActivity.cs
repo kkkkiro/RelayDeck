@@ -5,7 +5,7 @@ namespace RelayDeck;
 
 internal readonly record struct SessionActivity(int Total, int Desktop)
 {
-    internal readonly record struct Detected(int Pid, string RunningProfile, bool Desktop, Guid SessionId=default);
+    internal readonly record struct Detected(int Pid, string RunningProfile, bool Desktop, Guid SessionId=default,string DesktopData="");
 
     // External sessions are for display only. Never attach, resume or send input to these processes.
     public static List<Detected> Discover(IEnumerable<Profile> profiles)
@@ -43,7 +43,14 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
             using var process=Process.GetProcessById(pid);
             if(process.HasExited || process.StartTime.ToFileTimeUtc()!=start)return null;
             Guid.TryParse(item.Str("sessionId"),out var sessionId);
-            return new(pid,directory,item.Str("entrypoint")=="claude-desktop",sessionId);
+            bool desktop=item.Str("entrypoint")=="claude-desktop";
+            string data="";
+            if(desktop && process.MainModule?.FileName is {} exe)
+            {
+                int i=exe.LastIndexOf(@"\claude-code\",StringComparison.OrdinalIgnoreCase);
+                if(i>0)data=exe[..i];
+            }
+            return new(pid,directory,desktop,sessionId,data);
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }

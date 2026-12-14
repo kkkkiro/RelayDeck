@@ -249,7 +249,7 @@ internal sealed partial class Dialog : Window
         {
             bool useTerminal=terminal.IsChecked==true;
             launchHint.Text=useTerminal ? "선택한 계정으로 Claude Code 터미널을 엽니다." :
-                "터미널 없이 앱에 로그인된 계정으로 엽니다. 계정별 실행과 자동 전환은 터미널에서만 가능합니다.";
+                "선택한 계정의 Desktop 창을 엽니다. Code 탭의 전체 세션 목록은 작업 폴더와 관계없이 공유합니다.";
             auto.IsEnabled=useTerminal;
             auto.Content=useTerminal ? "한도 소진 시 다른 계정으로 자동 전환" : "한도 소진 시 자동 전환 (Desktop에서는 중지됨)";
             panel.Visibility=useTerminal && auto.IsChecked==true ? Visibility.Visible : Visibility.Collapsed;

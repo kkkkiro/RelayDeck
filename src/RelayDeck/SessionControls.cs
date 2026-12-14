@@ -133,18 +133,21 @@ public partial class MainWindow
     bool UpdateActivity()
     {
         var counts=SessionActivity.Count(settings,discovered);
-        var current=settings.Current();
+        var current=settings.TerminalMode ? settings.Current() : null;
         string? owner=current?.Running()==true ? current.RunningProfile : Outside(current)?.RunningProfile;
         bool changed=false;
         List<string> names=[];
         foreach(var row in accounts)
         {
             var activity=counts.GetValueOrDefault(row.Profile.Directory);
+            bool appOpen=!settings.TerminalMode && openDesktops.Contains(row.Profile.Directory);
+            if(row.DesktopOpen!=appOpen)changed=true;
+            row.DesktopOpen=appOpen;
             bool selected=string.Equals(owner,row.Profile.Directory,StringComparison.OrdinalIgnoreCase);
             if(row.Activity!=activity || row.OwnsSession!=selected)changed=true;
             row.Activity=activity;
             row.OwnsSession=selected;
-            if(activity.Total>0)names.Add(row.Profile.Label);
+            if(activity.Total>0 || appOpen)names.Add(row.Profile.Label);
         }
         string label=names.Count==0 ? "" : "● 실행 중   "+string.Join(", ",names);
         if(RunningLabel.Text!=label)
@@ -164,8 +167,23 @@ public partial class MainWindow
             var profiles=settings.Profiles.ToArray();
             // Keep only outside processes in the cache. A transfer must not briefly show its old owner.
             var tracked=settings.Conversations.Where(t=>t.Pid>0).Select(t=>(t.Pid,t.Id)).ToHashSet();
-            var result=await Task.Run(()=>SessionActivity.Discover(profiles));
+            var desktops=desktopProfiles;
+            var (result,activeApps)=await Task.Run(()=>
+            {
+                var apps=desktops.Where(d=>d.Open).ToArray();
+                var items=SessionActivity.Discover(profiles);
+                for(int i=0;i<items.Count;i++)
+                {
+                    if(!items[i].Desktop)continue;
+                    var actual=apps.FirstOrDefault(d=>string.Equals(d.Data,items[i].DesktopData,StringComparison.OrdinalIgnoreCase))
+                        ?? (apps.Length==1 && items[i].DesktopData=="" ? apps[0] : null);
+                    if(actual!=null)items[i]=items[i] with {RunningProfile=actual.Config};
+                }
+                return (items,apps.Select(d=>d.Config).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            });
             if(closed.IsCancellationRequested)return;
+            if(!openDesktops.SetEquals(activeApps))nextLinkCheck=Now;
+            openDesktops=activeApps;
             result.RemoveAll(session=>tracked.Contains((session.Pid,session.SessionId)));
             var current=settings.Current();
             var previous=Outside(current);
@@ -179,18 +197,27 @@ public partial class MainWindow
     void Sessions()
     {
         binding=true;
-        var current=settings.Current();
+        var current=settings.TerminalMode ? settings.Current() : null;
         var outside=Outside(current);
         bool running=current!=null && (current.Running() || InTransfer(current) || outside!=null);
-        Sharing.IsChecked=settings.Share;
+        Sharing.IsChecked=settings.SharingEnabled;
         Sharing.IsEnabled=!opening && !linking;
+        AppName.Text=LaunchHeading.Text=settings.TerminalMode ? "Claude Code" : "Claude Desktop";
+        Title="RelayDeck  ·  "+AppName.Text;
+        TerminalFolder.Visibility=TerminalDivider.Visibility=ConnectSession.Visibility=SessionList.Visibility=
+            settings.TerminalMode ? Visibility.Visible : Visibility.Collapsed;
+        RefreshCards.Visibility=settings.TerminalMode ? Visibility.Collapsed : Visibility.Visible;
+        RefreshCards.IsEnabled=settings.SharingEnabled && !opening && !linking;
+        Sharing.Content=settings.TerminalMode ? "세션 공유" : "Code 전체 세션 공유";
+        Sharing.ToolTip=settings.TerminalMode ? "모든 등록 계정의 로컬 세션 파일을 연결합니다." :
+            "계정과 조직이 일치하는 Desktop 프로필끼리 모든 프로젝트의 Code 목록을 맞춥니다. 끄면 추가 동기화가 중지됩니다.";
         ChooseFolder.IsEnabled=!opening;
         ConnectSession.IsEnabled=!opening && accounts.Count!=0;
         SessionList.IsEnabled=!opening && settings.Share && settings.Folder.Length>0;
         SessionList.Items.Clear();
         SessionList.Items.Add(new ComboBoxItem {Content=settings.Share ? "＋  새 공유 대화 시작" : settings.TerminalMode ? "계정별 새 대화" : "Desktop 새 대화"});
         SessionList.SelectedIndex=0;
-        if(settings.Folder.Length>0)
+        if(settings.TerminalMode && settings.Folder.Length>0)
         {
             foreach(var s in settings.Conversations.Where(s=>Preferences.Same(settings.Folder,s.Folder)).OrderByDescending(s=>s.Created))
             {
@@ -204,10 +231,10 @@ public partial class MainWindow
             settings.TerminalMode ? "실행할 계정을 선택하면 새 대화가 시작됩니다." : "‘앱 열기’를 누르면 Desktop에서 새 대화를 시작합니다.";
         var source=settings.Profiles.FirstOrDefault(p=>p.Directory==(running ? current?.RunningProfile : current?.Origin))?.Label;
         string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
-        SessionHint.Text=!settings.Share ? settings.TerminalMode ? "각 계정에서 독립적인 새 대화를 시작합니다." : "Claude Desktop에서 새 대화를 시작합니다." :
+        SessionHint.Text=!settings.TerminalMode ? settings.SharingEnabled ? "앱을 열고 Code 탭에서 대화를 선택하세요." : "목록 동기화가 꺼져 있습니다. 이미 공유한 대화는 유지됩니다." :
+            !settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
             outside!=null ? "다른 창에서 이 대화가 열려 있습니다. 해당 창을 닫으면 이어갈 수 있습니다." :
-            running ? label+(settings.TerminalMode ? "사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." : "사용 중 · 이 대화를 연 창을 닫으면 이어갈 수 있습니다.") :
-            !settings.TerminalMode ? current==null ? "‘기존 세션 연결’에서 모든 작업 폴더의 대화를 찾을 수 있습니다." : "‘이어서’를 누르면 선택한 대화가 Claude Desktop에서 열립니다." :
+            running ? label+"사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." :
             current==null ? "Claude Code에서 /resume → Ctrl+A로 모든 프로젝트의 대화 보기" :
             label+"대화가 선택한 계정에 전달됩니다.";
         SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");
@@ -225,8 +252,13 @@ public partial class MainWindow
     }
     void ShareClick(object sender,RoutedEventArgs e)
     {
-        settings.Share=Sharing.IsChecked==true;
-        if(!settings.Share) { DisarmAll();relayMessage=""; }
+        if(settings.TerminalMode)
+        {
+            settings.DesktopShare??=settings.Share;
+            settings.Share=Sharing.IsChecked==true;
+            if(!settings.Share) { DisarmAll();relayMessage=""; }
+        }
+        else settings.DesktopShare=Sharing.IsChecked==true;
         Save();
         Sessions();
     }
@@ -277,22 +309,16 @@ public partial class MainWindow
             catch(IOException){} catch(UnauthorizedAccessException){}
         }
         if(changed) {Save();Sessions();}
-        if(!LinksCurrent() || (settings.Share && (changed || Now>=nextLinkCheck)))_=SyncLinks();
+        if(!LinksCurrent() || ((settings.SharingEnabled || !settings.TerminalMode) && (changed || Now>=nextLinkCheck)))_=SyncLinks();
         _=ScanActivity();
     }
-    async Task StartSession(AccountRow row)
+    void StartSession(AccountRow row)
     {
         var existing=settings.Current();
         if(existing!=null && InTransfer(existing))throw new InvalidOperationException("자동 전환이 진행 중입니다.");
         if(existing!=null && (Outside(existing)!=null ||
             SessionActivity.Discover(settings.Profiles).Any(s=>s.SessionId==existing.Id)))
             throw new InvalidOperationException("다른 창에서 이 대화가 열려 있습니다. 먼저 해당 대화를 닫아 주세요.");
-        if(!settings.TerminalMode)
-        {
-            if(existing!=null)existing.ValidateDesktopResume(row.Profile);
-            await cli!.OpenDesktop(row.Profile,settings.Folder,existing?.Id,closed.Token);
-            return;
-        }
         Conversation? session=null;
         string[] args=[];
         if(settings.Share)
