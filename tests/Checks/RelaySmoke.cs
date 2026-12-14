@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -34,7 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
-        if(mode=="desktop")return DesktopTest(app,opts,root,report);
+        if(mode is "desktop" or "desktop-switch")return DesktopTest(app,opts,root,report,mode=="desktop-switch");
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
@@ -130,15 +130,16 @@ internal static class RelaySmoke
         return app.Run(window);
     }
 
-    static int DesktopTest(Application app,Preferences opts,string root,string report)
+    static int DesktopTest(Application app,Preferences opts,string root,string report,bool switching)
     {
         opts.Folder="";
         var targets=DesktopChecks.Setup(root,opts.Profiles);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,
             DesktopExecutable=Environment.ProcessPath!};
+        app.DispatcherUnhandledException+=(_,e)=>{File.WriteAllText(report,e.Exception.ToString());e.Handled=true;app.Shutdown(1);};
         async Task Wait(Func<bool> check)
         {
-            for(int i=0;i<80;i++){if(check())return;await Task.Delay(100);}
+            for(int i=0;i<230;i++){if(check())return;await Task.Delay(100);}
             throw new TimeoutException();
         }
         void Toggle(bool value)
@@ -151,6 +152,21 @@ internal static class RelaySmoke
             {
                 var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
                 await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled);
+                if(switching)
+                {
+                    Process Open(int index)=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!){
+                        UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--mock-desktop",targets[index].Data,targets[index].Cards}
+                    })!;
+                    using var first=Open(0);
+                    using var other=Open(2);
+                    await Wait(()=>targets[0].Open && targets[2].Open);
+                    rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Wait(()=>File.Exists(Path.Combine(root,"ordered")));
+                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==2))
+                        throw new Exception("target opened before both exits and final sync");
+                    File.WriteAllText(report,"Both old apps exited, both final writes reached all profiles before B launched\nPASS\n");
+                    app.Shutdown(0);return;
+                }
                 Toggle(false);
                 await Wait(()=>!opts.Share && window.Sharing.IsEnabled);
                 var name="local_"+Guid.NewGuid();
@@ -331,6 +347,28 @@ internal static class RelaySmoke
             var reset=DateTimeOffset.UtcNow.AddMinutes(name=="C" ? 15 : 120);
             Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
+            return 0;
+        }
+        if(mode=="desktop-switch")
+        {
+            if(args is ["--mock-desktop",var data,var cards])
+            {
+                var app=new Application();
+                var owner=new Window {ShowInTaskbar=false,ShowActivated=false,Opacity=0};
+                FileStream? locked=null;
+                owner.Loaded+=(_,_)=>locked=File.Open(Path.Combine(data,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None);
+                app.Exit+=(_,_)=>{
+                    var name="local_"+Guid.NewGuid();
+                    File.WriteAllText(Path.Combine(cards,name+".json"),JsonSerializer.Serialize(new{sessionId=name,cliSessionId=Guid.NewGuid(),cwd=root}));
+                    locked?.Dispose();
+                };
+                _=Task.Delay(30000).ContinueWith(_=>app.Dispatcher.InvokeAsync(()=>app.Shutdown()));
+                return app.Run(owner);
+            }
+            var target=Path.Combine(root,"DesktopProfiles","account2");
+            if(args.Length!=1 || args[0]!="--user-data-dir="+target ||
+                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=2)return 10;
+            File.WriteAllText(Path.Combine(root,"ordered"),"");
             return 0;
         }
         if(mode=="desktop")

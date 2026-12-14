@@ -211,7 +211,7 @@ internal sealed class AccountRow : Border
         launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." :
-            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정의 Claude Desktop 열기");
+            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 전환 · 기존 Desktop 종료 후 세션 공유 설정에 따라 동기화하고 열기");
         Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
         More.IsEnabled = !SigningIn && !Launching;
         AutomationProperties.SetName(Run, (string)Run.ToolTip);

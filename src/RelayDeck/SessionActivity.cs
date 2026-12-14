@@ -5,7 +5,7 @@ namespace RelayDeck;
 
 internal readonly record struct SessionActivity(int Total, int Desktop)
 {
-    internal readonly record struct Detected(int Pid, string RunningProfile, bool Desktop);
+    internal readonly record struct Detected(int Pid, string RunningProfile, bool Desktop,bool Working=false);
 
     // External sessions are for display only. Never attach, resume or send input to these processes.
     public static List<Detected> Discover(IEnumerable<Profile> profiles,List<DesktopProfile>? desktops=null)
@@ -49,7 +49,7 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
                     StringComparison.OrdinalIgnoreCase));
                 if(owner!=null)directory=owner.Config;
             }
-            return new(pid,directory,desktop);
+            return new(pid,directory,desktop,item.Str("status") is "busy" or "working" or "running" or "waiting");
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }

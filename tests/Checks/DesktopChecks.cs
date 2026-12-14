@@ -10,6 +10,8 @@ internal static class DesktopChecks
         var cli=Claude.Resolve(settings.Executable);
         Console.WriteLine($"Desktop matches {profiles.Count}/{settings.Profiles.Count}, open {profiles.Count(p=>p.Open)}");
         if(profiles.Count!=settings.Profiles.Count || profiles.Count==0)return 1;
+        int owners=DesktopExit.Count(profiles.ToArray(),profiles[0].LaunchOptions().FileName);
+        Console.WriteLine("Verified Desktop lock owners: "+owners);
         foreach(var profile in profiles)
         {
             var options=profile.LaunchOptions();

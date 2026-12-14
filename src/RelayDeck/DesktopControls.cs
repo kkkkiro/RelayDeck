@@ -9,11 +9,15 @@ public partial class MainWindow
     string desktopStatus="";
     Profile[] matchedProfiles=[];
     bool? sharingDesktop;
+    bool switchingDesktop;
     bool MatchesCurrent()=>sharingDesktop==settings.Share && matchedProfiles.SequenceEqual(settings.Profiles);
+    List<DesktopProfile> FindDesktops(Profile[] profiles)=>DesktopProfile.Find(profiles,
+        testRoot==null ? null : Path.Combine(testRoot,"Desktop"),
+        testRoot==null ? null : Path.Combine(testRoot,"DesktopProfiles"));
 
     Task SyncDesktop()
     {
-        if(Syncing)return desktopTask!;
+        if(Syncing || switchingDesktop)return desktopTask??Task.CompletedTask;
         return desktopTask=RefreshDesktop();
     }
 
@@ -30,9 +34,7 @@ public partial class MainWindow
                 {
                     var (matches,result)=await Task.Run(()=>
                     {
-                        var list=DesktopProfile.Find(profiles,
-                            testRoot==null ? null : Path.Combine(testRoot,"Desktop"),
-                            testRoot==null ? null : Path.Combine(testRoot,"DesktopProfiles"));
+                        var list=FindDesktops(profiles);
                         return (list,share ? desktopSessions.Sync(list,token:closed.Token) : default);
                     });
                     if(closed.IsCancellationRequested)return;
@@ -65,23 +67,85 @@ public partial class MainWindow
     async Task OpenDesktop(AccountRow row)
     {
         if(row.Who is not {} user || row.Launching || row.SigningIn || opening || !accounts.Contains(row))return;
-        row.Launching=opening=true;
+        row.Launching=opening=switchingDesktop=true;
         Sessions();
         try
         {
-            await SyncDesktop();
+            if(desktopTask!=null)await desktopTask;
             if(closed.IsCancellationRequested || !accounts.Contains(row))return;
-            var desktop=desktops.SingleOrDefault(d=>Preferences.Same(d.Config,row.Profile.Directory));
-            if(desktop==null || row.Who!=user ||
+            var token=closed.Token;
+            var profiles=settings.Profiles.ToArray();
+            bool share=settings.Share;
+            SessionHint.Text="Desktop 계정 확인 중…";
+            var matches=await Task.Run(()=>FindDesktops(profiles),token);
+            var desktop=matches.SingleOrDefault(d=>Preferences.Same(d.Config,row.Profile.Directory));
+            if(desktop==null || row.Who!=user || !desktop.Matches(user.Email) ||
                 (Guid.TryParse(user.Organization,out var org) && desktop.Org!=org))
                 throw new InvalidOperationException("계정과 조직이 일치하는 Claude Desktop 프로필을 확인할 수 없습니다. Desktop 로그인을 확인하세요.");
+            var targets=matches.DistinctBy(d=>d.Data,StringComparer.OrdinalIgnoreCase).ToArray();
+            if(targets.Length!=profiles.Length)
+                throw new InvalidOperationException("모든 계정의 Desktop 프로필을 확인하지 못했습니다. 기존 창을 유지합니다.");
+            string app=desktop.LaunchOptions(DesktopExecutable).FileName;
+            void Validate()
+            {
+                token.ThrowIfCancellationRequested();
+                if(row.Who!=user || !profiles.SequenceEqual(settings.Profiles) || settings.Share!=share ||
+                    !targets.All(d=>d.Matches() && d.Ordinary()))
+                    throw new InvalidOperationException("계정 또는 공유 설정이 변경되어 전환을 중단했습니다.");
+            }
+            Validate();
+            if(targets.Any(d=>d.Open))
+            {
+                if(SessionActivity.Discover(profiles).Any(s=>s.Desktop && s.Working) &&
+                    System.Windows.MessageBox.Show(this,"진행 중인 Desktop 작업이 중단될 수 있습니다. 기존 앱을 종료하고 계정을 전환할까요?",
+                    "Claude Desktop",System.Windows.MessageBoxButton.YesNo,System.Windows.MessageBoxImage.Warning,
+                    System.Windows.MessageBoxResult.No)!=System.Windows.MessageBoxResult.Yes)return;
+                SessionHint.Text="기존 Claude Desktop 종료 중…";
+                await Task.Run(()=>DesktopExit.Close(targets,app,false,token),token);
+                Validate();
+                if(targets.Any(d=>d.Open))
+                {
+                    if(DesktopExecutable!=null)throw new InvalidOperationException("Test owner did not exit.");
+                    if(System.Windows.MessageBox.Show(this,"기존 Desktop이 종료되지 않았습니다. 강제 종료하면 저장하지 않은 입력과 실행 중인 작업이 사라질 수 있습니다. 강제 종료 후 전환할까요?",
+                        "Claude Desktop",System.Windows.MessageBoxButton.YesNo,System.Windows.MessageBoxImage.Warning,
+                        System.Windows.MessageBoxResult.No)!=System.Windows.MessageBoxResult.Yes)return;
+                    await Task.Run(()=>DesktopExit.Close(targets,app,true,token),token);
+                }
+            }
+            Validate();
+            if(targets.Any(d=>d.Open))throw new InvalidOperationException("기존 Desktop이 열려 있어 전환을 중단했습니다.");
+            if(share)
+            {
+                SessionHint.Text="Desktop Code 전체 세션 동기화 중…";
+                var result=await Task.Run(()=>
+                {
+                    // Re-read the records flushed at exit, then check the on-disk result before opening another app.
+                    var sync=new DesktopSessions(storageRoot);
+                    var written=sync.Sync(targets,token:token);
+                    if(written.Errors!=0 || written.Pending!=0)return written;
+                    return sync.Sync(targets,false,token);
+                },token);
+                if(result.Pending!=0 || result.Errors!=0 || result.Shared!=result.Total)
+                    throw new InvalidOperationException("전체 세션 동기화를 완료하지 못해 선택한 계정을 열지 않았습니다.");
+                desktopStatus=$"Desktop Code · 세션 {result.Shared:N0}개 공유 중";
+            }
+            Validate();
+            if(targets.Any(d=>d.Open))throw new InvalidOperationException("다른 Desktop이 다시 열려 전환을 중단했습니다.");
+            SessionHint.Text=row.Profile.Label+" Desktop 여는 중…";
             desktop.Launch(user.Email,DesktopExecutable);
+            if(DesktopExecutable==null)
+            {
+                for(int i=0;i<80 && !desktop.Open;i++)await Task.Delay(150,token);
+                if(!desktop.Open)throw new InvalidOperationException("선택한 계정의 Claude Desktop 실행을 확인하지 못했습니다.");
+            }
         }
-        catch(InvalidOperationException ex){Warn(ex.Message);}
-        catch {Warn("Claude Desktop을 열지 못했습니다. 앱 설치와 로그인 상태를 확인하세요.");}
+        catch(OperationCanceledException) when(closed.IsCancellationRequested){ }
+        catch(InvalidOperationException ex) when(DesktopExecutable==null){Warn(ex.Message);}
+        catch(Exception) when(DesktopExecutable==null){Warn("Claude Desktop을 전환하지 못했습니다. 기존 창의 종료 상태와 계정 로그인을 확인하세요.");}
         finally
         {
-            row.Launching=opening=false;
+            row.Launching=opening=switchingDesktop=false;
+            nextDesktop=Now;
             if(!closed.IsCancellationRequested)Sessions();
         }
     }

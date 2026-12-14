@@ -100,7 +100,7 @@ public partial class MainWindow : Window
             opt.Click+=(_,_)=>act();
             m.Items.Add(opt);
         }
-        bool ready=!r.Busy && !r.SigningIn && !r.Launching;
+        bool ready=!r.Busy && !r.SigningIn && !r.Launching && !switchingDesktop;
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
         bool canLogin=ready && cli!=null && !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory);
         Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),canLogin);
