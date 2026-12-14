@@ -14,10 +14,11 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
+        if(mode=="independent")opts.Share=false;
         bool expectSwitch=mode is "switch" or "reset";
         foreach(var name in new[]{"A","B","C"})
         {
@@ -36,7 +37,11 @@ internal static class RelaySmoke
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
-            bool opened=false,cancelled=false;
+            bool opened=false,cancelled=false,closing=false;
+            var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
+            var marker=Path.Combine(root,"B","sessions",Environment.ProcessId+".json");
+            bool Highlighted(int index)=>rows[index].Activity.Total==1 && window.RunningLabel.Text.Contains(rows[index].Profile.Label) &&
+                rows.Count(r=>r.Activity.Total>0)==1;
             try
             {
                 for(int i=0;i<300;i++)
@@ -44,10 +49,45 @@ internal static class RelaySmoke
                     await Task.Delay(100);
                     string text=window.RelayText.Text;
                     if(text!=last){File.AppendAllText(report,text+"\n");last=text;}
-                    if(!opened && window.Rows.Children.Cast<AccountRow>().All(r=>r.Who!=null && !r.Busy))
+                    if(!opened && rows.All(r=>r.Who!=null && !r.Busy))
                     {
+                        if(rows.Any(r=>r.Activity.Total!=0))throw new Exception("background query shown as a coding session");
                         opened=true;
-                        ((AccountRow)window.Rows.Children[0]).Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if(mode=="external")
+                        {
+                            using var self=Process.GetCurrentProcess();
+                            Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+                            File.WriteAllText(marker,JsonSerializer.Serialize(new {pid=self.Id,procStart=self.StartTime.ToFileTimeUtc().ToString(),
+                                kind="interactive",entrypoint="claude-desktop"}));
+                        }
+                        else rows[0].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    if(mode is "independent" or "external")
+                    {
+                        if(!closing && mode=="external" && Highlighted(1))
+                        {
+                            if(rows[1].Activity.Desktop!=1 || !rows[1].Run.IsEnabled || rows[1].OwnsSession)
+                                throw new Exception("external launch locked a shared session");
+                            File.Delete(marker);
+                            closing=true;
+                        }
+                        if(!closing && mode=="independent" && File.Exists(Path.Combine(root,"ready")))
+                        {
+                            if(!Highlighted(0) || !rows[0].Run.IsEnabled || rows[0].OwnsSession ||
+                                Preferences.Load(root).Independent.Single().Running()!=true)
+                                throw new Exception("independent session not tracked");
+                            File.WriteAllText(Path.Combine(root,"finished"),"");
+                            closing=true;
+                        }
+                        if(closing && rows.All(r=>r.Activity.Total==0) && window.RunningLabel.Text=="")
+                        {
+                            if(opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
+                                (mode=="independent" && Preferences.Load(root).Independent.Count!=0))
+                                throw new Exception("stale process or unexpected shared session");
+                            File.AppendAllText(report,"Running indicator appeared and cleared\nPASS\n");
+                            app.Shutdown(0);return;
+                        }
+                        continue;
                     }
                     if(mode=="cancel" && !cancelled && text.Contains("초 후"))
                     {
@@ -60,6 +100,9 @@ internal static class RelaySmoke
                     {
                         var expected=opts.Profiles[mode=="reset" ? 2 : 1];
                         if(opts.Current()?.RunningProfile!=expected.Directory)throw new Exception("wrong target");
+                        int index=opts.Profiles.IndexOf(expected);
+                        if(!Highlighted(index) || !rows[index].OwnsSession || rows[0].OwnsSession)
+                            throw new Exception("highlight did not move to the new account");
                         File.AppendAllText(report,"PASS\n");
                         app.Shutdown(0);return;
                     }
@@ -71,7 +114,8 @@ internal static class RelaySmoke
                          mode=="throttle" && text.Contains("소진이 확인되지")))
                     {
                         await Task.Delay(600);
-                        if(window.CancelRelay.Visibility==Visibility.Visible || opts.Current()?.Running()!=true)
+                        if(window.CancelRelay.Visibility==Visibility.Visible || opts.Current()?.Running()!=true ||
+                            !Highlighted(0) || !rows[0].OwnsSession)
                             throw new Exception("source not intact");
                         File.WriteAllText(Path.Combine(root,"finished"),"");
                         File.AppendAllText(report,"PASS\n");
@@ -241,6 +285,12 @@ internal static class RelaySmoke
             return 0;
         }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
+        if(mode=="independent" && args.Length==0)
+        {
+            File.WriteAllText(Path.Combine(root,"ready"),"");
+            for(int i=0;i<300 && !File.Exists(Path.Combine(root,"finished"));i++)Thread.Sleep(100);
+            return 0;
+        }
         if(name is "B" or "C")
         {
             if(!File.Exists(Path.Combine(root,"exit-request")) || args.Length!=5 || args[0]!="--resume" ||

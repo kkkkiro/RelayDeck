@@ -106,6 +106,9 @@
         <Border Background="#E2E8F6" Padding="9,2" CornerRadius="6" Margin="12,3,0,0" VerticalAlignment="Center">
           <TextBlock x:Name="CountLabel" FontWeight="Bold" Foreground="#395180" FontSize="14"/>
         </Border>
+        <TextBlock x:Name="RunningLabel" MaxWidth="410" TextTrimming="CharacterEllipsis"
+                   Margin="18,4,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"
+                   Foreground="#087460" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
       <Button x:Name="Add" DockPanel.Dock="Right" Click="AddClick" Style="{StaticResource Primary}" Height="39" Padding="16,0">
         <StackPanel Orientation="Horizontal">

@@ -16,6 +16,7 @@ internal sealed class Preferences
     public List<Profile> Profiles { get; set; } = [];
     public bool Share { get; set; } = true;
     public List<Conversation> Conversations { get; set; } = [];
+    public List<RunningTerminal> Independent { get; set; } = [];
     public Dictionary<string,Guid> Selected { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Conversation? Current()
     {
@@ -55,6 +56,8 @@ internal sealed class Preferences
         if (result.Interval is not (0 or 5 or 10 or 15 or 30)) result.Interval = 5;
         result.Selected=new(result.Selected??[],StringComparer.OrdinalIgnoreCase);
         result.Conversations??=[];
+        result.Independent??=[];
+        result.Independent.RemoveAll(s=>s==null || s.Pid<=0 || s.StartUtc<=0 || !Path.IsPathFullyQualified(s.RunningProfile??""));
         result.SwitchAccounts??=[];
         result.Conversations.RemoveAll(s=>s==null || s.Id==Guid.Empty || !Path.IsPathFullyQualified(s.Folder??"") ||
             !Path.IsPathFullyQualified(s.Origin??"") || s.FileName==null);

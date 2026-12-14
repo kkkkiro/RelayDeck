@@ -57,11 +57,16 @@ internal sealed class AccountRow : Border
     public bool SigningIn { get; set; }
     public bool Launching { get; set; }
     public bool SessionBusy { get; set; }
+    public bool OwnsSession { get; set; }
+    public SessionActivity Activity { get; set; }
     public bool Resume { get; set; }
     public bool NoCli { get; set; }
     public bool Duplicate { get; set; }
     readonly StackPanel identity = new();
     readonly Grid columns = new();
+    readonly Border indicator = new() { Width=4, Background=Ui.Brush("#119879"), CornerRadius=new CornerRadius(2),
+        HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(0,12,0,12), IsHitTestVisible=false,
+        Visibility=Visibility.Collapsed };
     readonly StackPanel[] gauges = [new(),new(),new()];
     public Button Run { get; } = new() { Height = 36, Width = 81, Padding = new Thickness(5,0,5,0) };
     public Button More { get; } = new() { Height = 34, Width = 31, MinWidth = 30, Padding = new Thickness(0),
@@ -76,14 +81,15 @@ internal sealed class AccountRow : Border
         BorderBrush = Ui.Brush("#E7EAF1");
         BorderThickness = new Thickness(0, index == 0 ? 0 : 1, 0, 0);
         Background = Brushes.Transparent;
-        MouseEnter += (_,_) => Background = Ui.Brush("#F9FBFF");
-        MouseLeave += (_,_) => Background = Brushes.Transparent;
+        MouseEnter += (_,_) => Highlight();
+        MouseLeave += (_,_) => Highlight();
         MinHeight = 118;
         Child = columns;
         foreach (var weight in new []{1.23, 1.0, 1.0, 1.0}) columns.ColumnDefinitions.Add(new() { Width = new GridLength(weight, GridUnitType.Star) });
         columns.ColumnDefinitions.Add(new() { Width = new GridLength(137) });
         identity.Margin = new Thickness(21, 15, 6, 15);
         identity.VerticalAlignment = VerticalAlignment.Center;
+        columns.Children.Add(indicator);
         columns.Children.Add(identity);
         for (int i=0;i<3;i++)
         {
@@ -96,8 +102,17 @@ internal sealed class AccountRow : Border
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,0,0,0) };
         Grid.SetColumn(buttons,4);
         buttons.Children.Add(Run);
+        ToolTipService.SetShowOnDisabled(Run,true);
         buttons.Children.Add(More);
         columns.Children.Add(buttons);
+    }
+
+    void Highlight()
+    {
+        bool running=Activity.Total>0;
+        indicator.Visibility=running ? Visibility.Visible : Visibility.Collapsed;
+        Background=running ? Ui.Brush(IsMouseOver ? "#E3F7F0" : "#EFFBF6") :
+            IsMouseOver ? Ui.Brush("#F9FBFF") : Brushes.Transparent;
     }
 
     public void Update(Readout data, DateTimeOffset now)
@@ -116,6 +131,7 @@ internal sealed class AccountRow : Border
 
     public void Paint(DateTimeOffset now, bool showRemaining)
     {
+        Highlight();
         identity.Children.Clear();
         string[] inks = ["#294FCE","#086F68","#8253B8","#AB5521","#366682"];
         string[] tints = ["#E7EDFF","#DDF6F0","#F0E9FF","#FEEBDB","#DFEFF8"];
@@ -151,10 +167,23 @@ internal sealed class AccountRow : Border
             Checked is { } t ? t.LocalDateTime.ToString("HH:mm:ss") + " 확인" : "조회 대기";
         if (stale && Checked != null) state = "이전 값 · " + Checked.Value.LocalDateTime.ToString("HH:mm") + " 확인";
         var status = Ui.Text(state,12, stale || Duplicate ? "#A14916" : Sub);
-        status.Margin = new Thickness(0,4,0,0);
         status.ToolTip = Error ?? state;
         if (Error != null && Checked == null) { status.TextWrapping = TextWrapping.Wrap; status.MaxHeight = 38; }
-        identity.Children.Add(status);
+        var footer=new DockPanel {Margin=new Thickness(0,4,0,0)};
+        if(Activity.Total>0)
+        {
+            var label=Activity.Total==1 ? "● 실행 중" : $"● 실행 중 {Activity.Total}개";
+            var badge=Ui.Tag(label,"#07644E","#C9F2E4");
+            badge.Margin=new Thickness(0,0,8,0);
+            string hint=$"{Profile.Label} · Claude Code 세션 {Activity.Total}개 실행 중";
+            if(Activity.Desktop>0)hint+=$"\nClaude Desktop에서 연 세션 {Activity.Desktop}개 포함";
+            if(OwnsSession)hint+="\n현재 선택한 공유 대화를 이 계정에서 실행하고 있습니다.";
+            badge.ToolTip=hint;
+            AutomationProperties.SetName(badge,hint);
+            footer.Children.Add(badge);
+        }
+        footer.Children.Add(status);
+        identity.Children.Add(footer);
         for (int i=0; i<3; i++)
         {
             var g = gauges[i];
@@ -174,13 +203,15 @@ internal sealed class AccountRow : Border
         Run.BorderBrush = Ui.Brush(login ? "#294FCE" : "#D6E1FD");
         Run.Foreground = Ui.Brush(login ? "#FFFFFF" : "#2649BC");
         var launch = new StackPanel {Orientation=Orientation.Horizontal};
-        if (!login)
+        if (!login && !SessionBusy)
             launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
                 Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
-        launch.Children.Add(new TextBlock {Text=SigningIn ? "인증 중" : login ? "로그인" : SessionBusy ? "사용 중" : Resume ? "이어서" : "실행", FontWeight=FontWeights.Bold });
+        string action=SigningIn ? "인증 중" : login ? "로그인" : Launching ? "준비 중" :
+            OwnsSession ? "실행 중" : Resume ? "이어서" : Activity.Total>0 ? "새 창" : "실행";
+        launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." :
-            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 Claude Code 실행");
+            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 Claude Code 새 창 열기");
         Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
         More.IsEnabled = !SigningIn && !Launching;
         AutomationProperties.SetName(Run, (string)Run.ToolTip);

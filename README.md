@@ -1,10 +1,10 @@
 # RelayDeck
 
-여러 Claude Code 계정의 **잔여 한도와 초기화까지 남은 시간**을 한 화면에서 확인하고, 원하는 계정으로 작업 폴더를 열 수 있는 Windows 앱입니다. 한도 소진으로 작업이 중단되면 다른 계정에서 같은 대화를 이어가도록 설정할 수 있습니다.
+여러 Claude Code 계정의 **실행 상태, 잔여 한도와 초기화까지 남은 시간**을 한 화면에서 확인하고, 원하는 계정으로 작업 폴더를 열 수 있는 Windows 앱입니다. 한도 소진으로 작업이 중단되면 다른 계정에서 같은 대화를 이어가도록 설정할 수 있습니다.
 
 [Windows x64 실행 파일 받기](https://github.com/kkkkiro/RelayDeck/releases/latest/download/RelayDeck.exe) · [릴리스 내역](https://github.com/kkkkiro/RelayDeck/releases) · [사용 설명서](docs/guide.md)
 
-![예시 계정 네 개를 사용한 RelayDeck 대시보드. 계정별 5시간, 전체 주간, 모델별 주간 잔여율과 초기화까지 남은 시간을 표시합니다.](docs/dashboard.png)
+![예시 계정 네 개를 사용한 RelayDeck 대시보드. 실행 중인 개발 팀 계정을 초록색으로 강조하고 계정별 잔여율과 초기화까지 남은 시간을 표시합니다.](docs/dashboard.png)
 
 ## 시작하기
 
@@ -15,6 +15,8 @@ Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 
 3. **폴더 선택**으로 프로젝트를 정하고 원하는 계정에서 **실행**을 누릅니다.
 
 Chrome에 이미 Claude가 로그인되어 있으면 계정 선택을 건너뛸 수 있습니다. 기존 로그인을 유지한 채 다른 계정을 추가하려면 **시크릿 창**을 선택하세요. 이미 등록한 행에서는 **••• → 시크릿 창에서 로그인**을 사용하세요. 시크릿 창은 이번 로그인에만 적용됩니다. [계정 추가 화면과 사용법](docs/guide.md#시작하기)
+
+Claude Code가 열려 있는 계정은 상단에 이름이 표시되고 표에서 **● 실행 중**으로 강조됩니다. 여러 세션을 열면 개수도 보여 줍니다. [실행 중인 계정 확인](docs/guide.md#실행-중인-계정-확인)
 
 기본 화면에는 `4일 3시간 남음`, `3시간 20분 남음`처럼 표시됩니다. 정확한 초기화 시각은 막대에 마우스를 올리면 볼 수 있습니다. **설정 → 한도 초기화 표시**에서 **날짜와 시각**을 선택하면 표에 직접 표시됩니다.
 
@@ -48,7 +50,7 @@ Windows x64와 .NET 10 SDK가 설치된 환경에서 저장소 루트의 PowerSh
 
 기본 검사는 가상 계정과 테스트 대화로 실행합니다. 성공하면 `release\RelayDeck.exe`가 생성됩니다. 화면 검사용 예시 이미지는 `artifacts\render\`에 저장됩니다.
 
-Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `settings`, `rename`(계정 이름 변경), `switch`(잔여율 우선), `reset`(초기화 우선), `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
+Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `independent`(개별 실행), `external`(외부 세션), `settings`, `rename`(계정 이름 변경), `switch`(잔여율 우선), `reset`(초기화 우선), `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
 
 | 경로 | 내용 |
 | --- | --- |

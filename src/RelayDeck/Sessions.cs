@@ -4,19 +4,11 @@ using System.Text.RegularExpressions;
 
 namespace RelayDeck;
 
-// The dashboard remembers where a transcript lives. Only Claude Code writes the transcript.
-internal sealed class Conversation
+internal class RunningTerminal
 {
-    public string Folder { get; set; } = "";
-    public string Origin { get; set; } = "";
-    public string FileName { get; set; } = "";
-    public Guid Id { get; set; } = Guid.NewGuid();
-    public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
     public int Pid { get; set; }
     public long StartUtc { get; set; }
     public string RunningProfile { get; set; } = "";
-    [System.Text.Json.Serialization.JsonIgnore]
-    public string Short => Id.ToString("D")[..8];
 
     public void Track(Process proc, Profile profile)
     {
@@ -36,6 +28,19 @@ internal sealed class Conversation
         catch(InvalidOperationException){return false;}
         catch(System.ComponentModel.Win32Exception){return true;}
     }
+}
+
+// The dashboard remembers where a transcript lives. Only Claude Code writes the transcript.
+internal sealed class Conversation : RunningTerminal
+{
+    public string Folder { get; set; } = "";
+    public string Origin { get; set; } = "";
+    public string FileName { get; set; } = "";
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Short => Id.ToString("D")[..8];
+
     public bool Locate()
     {
         if(FileName.Length==0)

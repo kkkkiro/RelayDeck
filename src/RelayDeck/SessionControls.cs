@@ -95,6 +95,52 @@ public partial class MainWindow
 {
     bool binding;
     bool opening;
+    bool scanning;
+    List<SessionActivity.Detected> discovered=[];
+
+    bool UpdateActivity()
+    {
+        var counts=SessionActivity.Count(settings,discovered);
+        var current=settings.Current();
+        string? owner=current?.Running()==true ? current.RunningProfile : null;
+        bool changed=false;
+        List<string> names=[];
+        foreach(var row in accounts)
+        {
+            var activity=counts.GetValueOrDefault(row.Profile.Directory);
+            bool selected=string.Equals(owner,row.Profile.Directory,StringComparison.OrdinalIgnoreCase);
+            if(row.Activity!=activity || row.OwnsSession!=selected)changed=true;
+            row.Activity=activity;
+            row.OwnsSession=selected;
+            if(activity.Total>0)names.Add(row.Profile.Label);
+        }
+        string label=names.Count==0 ? "" : "● 실행 중   "+string.Join(", ",names);
+        if(RunningLabel.Text!=label)
+        {
+            RunningLabel.Text=label;
+            RunningLabel.ToolTip=label;
+        }
+        return changed;
+    }
+
+    async Task ScanActivity()
+    {
+        if(scanning || closed.IsCancellationRequested)return;
+        scanning=true;
+        try
+        {
+            var profiles=settings.Profiles.ToArray();
+            // Keep only outside processes in the cache. A transfer must not briefly show its old owner.
+            var tracked=settings.Independent.Concat(settings.Conversations).Where(t=>t.Pid>0).Select(t=>t.Pid).ToHashSet();
+            var result=await Task.Run(()=>SessionActivity.Discover(profiles));
+            if(closed.IsCancellationRequested)return;
+            result.RemoveAll(session=>tracked.Contains(session.Pid));
+            discovered=result;
+            if(UpdateActivity())Repaint();
+        }
+        finally {scanning=false;}
+    }
+
     void Sessions()
     {
         binding=true;
@@ -131,6 +177,7 @@ public partial class MainWindow
             row.SessionBusy=opening || running;
             row.Resume=current!=null;
         }
+        UpdateActivity();
         binding=false;
         UpdateRelay();
         Repaint();
@@ -165,7 +212,7 @@ public partial class MainWindow
     }
     void CheckSessions()
     {
-        bool changed=false;
+        bool changed=settings.Independent.RemoveAll(t=>!t.Running())>0;
         foreach(var s in settings.Conversations.Where(s=>s.Pid>0).ToArray())
         {
             if(s.Running() || InTransfer(s))continue;
@@ -188,6 +235,7 @@ public partial class MainWindow
             catch(IOException){} catch(UnauthorizedAccessException){}
         }
         if(changed) {Save();Sessions();}
+        _=ScanActivity();
     }
     void StartTerminal(AccountRow row)
     {
@@ -203,6 +251,10 @@ public partial class MainWindow
         if(session==null)
         {
             using var independent=cli!.Open(row.Profile,settings.Folder,args);
+            var terminal=new RunningTerminal();
+            terminal.Track(independent,row.Profile);
+            settings.Independent.Add(terminal);
+            Save();
             return;
         }
         StartShared(session,row.Profile,row.Who!,args,null);
