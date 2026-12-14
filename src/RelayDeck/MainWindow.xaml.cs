@@ -17,6 +17,9 @@ public partial class MainWindow : Window
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly DispatcherTimer sessionClock = new() { Interval = TimeSpan.FromSeconds(1.5) };
     Claude? cli;
+    internal string? DesktopExecutable { get; init; }
+    readonly string? testRoot;
+    readonly DesktopSessions desktopSessions;
     int active;
     bool updating;
     DateTimeOffset? last;
@@ -31,6 +34,8 @@ public partial class MainWindow : Window
     {
         settings=options;
         storageRoot=dataRoot??Preferences.Root;
+        testRoot=dataRoot;
+        desktopSessions=new(storageRoot);
         InitializeComponent();
         var area=SystemParameters.WorkArea;
         scale=preview ? 1 : Math.Min(1,Math.Min((area.Width-24)/970,(area.Height-55)/485));
@@ -75,7 +80,11 @@ public partial class MainWindow : Window
     void Insert(Profile p)
     {
         var r=new AccountRow(p,accounts.Count);
-        r.Run.Click+=async (_,_)=>{ if(r.NeedsLogin) await SignIn(r); else await Launch(r); };
+        r.Run.Click+=async (_,_)=>{
+            if(r.NeedsLogin)await SignIn(r);
+            else if(r.Resume)await LaunchTerminal(r);
+            else await OpenDesktop(r);
+        };
         r.More.Click+=(_,_)=>Menu(r);
         r.Paint(Now,settings.ShowRemainingTime);
         accounts.Add(r);
@@ -203,6 +212,7 @@ public partial class MainWindow : Window
     async Task RefreshAll()
     {
         if(updating) return;
+        if(sessionClock.IsEnabled)_=SyncDesktop();
         if(cli==null) {await Connect();return;}
         updating=true;
         lastAttempt=Now;
@@ -277,7 +287,7 @@ public partial class MainWindow : Window
         }
     }
 
-    async Task Launch(AccountRow r)
+    internal async Task LaunchTerminal(AccountRow r)
     {
         if(cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
         var intended=r.Who;

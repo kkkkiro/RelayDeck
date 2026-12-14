@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
+        if(mode is not ("desktop" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -34,6 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
+        if(mode=="desktop")return DesktopTest(app,opts,root,report);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
@@ -60,7 +61,7 @@ internal static class RelaySmoke
                             File.WriteAllText(marker,JsonSerializer.Serialize(new {pid=self.Id,procStart=self.StartTime.ToFileTimeUtc().ToString(),
                                 kind="interactive",entrypoint="claude-desktop"}));
                         }
-                        else rows[0].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        else await window.LaunchTerminal(rows[0]);
                     }
                     if(mode is "independent" or "external")
                     {
@@ -125,6 +126,54 @@ internal static class RelaySmoke
                 throw new TimeoutException();
             }
             catch(Exception e) {File.AppendAllText(report,e.ToString());app.Shutdown(1);}
+        };
+        return app.Run(window);
+    }
+
+    static int DesktopTest(Application app,Preferences opts,string root,string report)
+    {
+        opts.Folder="";
+        var targets=DesktopChecks.Setup(root,opts.Profiles);
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,
+            DesktopExecutable=Environment.ProcessPath!};
+        async Task Wait(Func<bool> check)
+        {
+            for(int i=0;i<80;i++){if(check())return;await Task.Delay(100);}
+            throw new TimeoutException();
+        }
+        void Toggle(bool value)
+        {
+            window.Sharing.IsChecked=value;
+            window.Sharing.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        }
+        window.Loaded+=async (_,_)=>{
+            try
+            {
+                var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
+                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled);
+                Toggle(false);
+                await Wait(()=>!opts.Share && window.Sharing.IsEnabled);
+                var name="local_"+Guid.NewGuid();
+                string Card(DesktopProfile d)=>Path.Combine(d.Cards,name+".json");
+                File.WriteAllText(Card(targets[0]),JsonSerializer.Serialize(new {sessionId=name,cliSessionId=Guid.NewGuid(),cwd=root}));
+                rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"opened-account2")));
+                if(File.Exists(Card(targets[1])))throw new Exception("shared while disabled");
+                Toggle(true);
+                await Wait(()=>opts.Share && window.Sharing.IsEnabled && targets.All(t=>File.Exists(Card(t))));
+                foreach(var index in new[]{0,2})
+                {
+                    rows[index].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    string file=Path.Combine(root,index==0?"opened-default":"opened-account3");
+                    await Wait(()=>!rows[index].Launching && File.Exists(file));
+                }
+                if(opts.Folder!="" || opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
+                    !window.ChooseFolder.IsVisible || !window.SessionList.IsVisible || !window.ConnectSession.IsVisible ||
+                    !window.SessionHint.Text.Contains("세션 1개 공유 중"))throw new Exception("unexpected 1.7 controls or session state");
+                File.WriteAllText(report,"Three Desktop launches without a folder, original controls and sharing off/on\nPASS\n");
+                app.Shutdown(0);
+            }
+            catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
         };
         return app.Run(window);
     }
@@ -283,6 +332,17 @@ internal static class RelaySmoke
             Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
             return 0;
+        }
+        if(mode=="desktop")
+        {
+            foreach(var key in new[]{"default","account2","account3"})
+            {
+                string[] expected=key=="default" ? [] : ["--user-data-dir="+Path.Combine(root,"DesktopProfiles",key)];
+                if(!args.SequenceEqual(expected))continue;
+                File.WriteAllText(Path.Combine(root,"opened-"+key),"");
+                return 0;
+            }
+            return 8;
         }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
         if(mode=="independent" && args.Length==0)

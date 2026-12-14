@@ -8,7 +8,7 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
     internal readonly record struct Detected(int Pid, string RunningProfile, bool Desktop);
 
     // External sessions are for display only. Never attach, resume or send input to these processes.
-    public static List<Detected> Discover(IEnumerable<Profile> profiles)
+    public static List<Detected> Discover(IEnumerable<Profile> profiles,List<DesktopProfile>? desktops=null)
     {
         List<Detected> found=[];
         foreach(var profile in profiles)
@@ -20,7 +20,7 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
                 foreach(var file in dir.EnumerateFiles("*.json"))
                 {
                     if(!int.TryParse(Path.GetFileNameWithoutExtension(file.Name),out int pid) || pid<=0)continue;
-                    if(ReadMarker(file,pid,profile.Directory) is {} session)found.Add(session);
+                    if(ReadMarker(file,pid,profile.Directory,desktops) is {} session)found.Add(session);
                 }
             }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException) { }
@@ -28,7 +28,7 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
         return found;
     }
 
-    static Detected? ReadMarker(FileInfo file,int pid,string directory)
+    static Detected? ReadMarker(FileInfo file,int pid,string directory,List<DesktopProfile>? desktops)
     {
         try
         {
@@ -42,7 +42,14 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
                !number.TryGetInt32(out int id) || id!=pid || !long.TryParse(item.Str("procStart"),out long start))return null;
             using var process=Process.GetProcessById(pid);
             if(process.HasExited || process.StartTime.ToFileTimeUtc()!=start)return null;
-            return new(pid,directory,item.Str("entrypoint")=="claude-desktop");
+            bool desktop=item.Str("entrypoint")=="claude-desktop";
+            if(desktop && desktops is {Count:>0} && process.MainModule?.FileName is {} path)
+            {
+                var owner=desktops.FirstOrDefault(d=>path.StartsWith(Path.Combine(d.Data,"claude-code")+Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase));
+                if(owner!=null)directory=owner.Config;
+            }
+            return new(pid,directory,desktop);
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }

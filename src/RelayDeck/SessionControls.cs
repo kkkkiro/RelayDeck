@@ -132,7 +132,8 @@ public partial class MainWindow
             var profiles=settings.Profiles.ToArray();
             // Keep only outside processes in the cache. A transfer must not briefly show its old owner.
             var tracked=settings.Independent.Concat(settings.Conversations).Where(t=>t.Pid>0).Select(t=>t.Pid).ToHashSet();
-            var result=await Task.Run(()=>SessionActivity.Discover(profiles));
+            var desktopProfiles=desktops;
+            var result=await Task.Run(()=>SessionActivity.Discover(profiles,desktopProfiles));
             if(closed.IsCancellationRequested)return;
             result.RemoveAll(session=>tracked.Contains(session.Pid));
             discovered=result;
@@ -147,7 +148,7 @@ public partial class MainWindow
         var current=settings.Current();
         bool running=current!=null && (current.Running() || InTransfer(current));
         Sharing.IsChecked=settings.Share;
-        Sharing.IsEnabled=!opening;
+        Sharing.IsEnabled=!opening && !Syncing;
         ChooseFolder.IsEnabled=!opening;
         ConnectSession.IsEnabled=!opening && accounts.Count!=0;
         SessionList.IsEnabled=!opening && settings.Share && settings.Folder.Length>0;
@@ -167,7 +168,8 @@ public partial class MainWindow
         SessionList.ToolTip=current==null?"실행할 계정을 선택하면 새 대화가 시작됩니다.":"세션 "+current.Id+"\n"+current.FileName;
         var source=settings.Profiles.FirstOrDefault(p=>p.Directory==(running ? current?.RunningProfile : current?.Origin))?.Label;
         string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
-        SessionHint.Text=!settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
+        SessionHint.Text=current==null && desktopStatus!="" ? desktopStatus :
+            !settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
             running ? label+"사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." :
             current==null ? "이 폴더의 대화를 다른 계정에서도 이어갈 수 있습니다." :
             label+"대화가 선택한 계정에 전달됩니다.";
@@ -179,6 +181,7 @@ public partial class MainWindow
         }
         UpdateActivity();
         binding=false;
+        if(sessionClock.IsEnabled && !MatchesCurrent())_=SyncDesktop();
         UpdateRelay();
         Repaint();
     }
@@ -235,6 +238,7 @@ public partial class MainWindow
             catch(IOException){} catch(UnauthorizedAccessException){}
         }
         if(changed) {Save();Sessions();}
+        if(!MatchesCurrent() || (settings.Share && Now>=nextDesktop))_=SyncDesktop();
         _=ScanActivity();
     }
     void StartTerminal(AccountRow row)

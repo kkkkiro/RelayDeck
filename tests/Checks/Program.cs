@@ -73,6 +73,7 @@ internal static class Program
                 return 0;
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
+            if(args is ["desktop-audit"])return DesktopChecks.Audit();
             if (args is ["activity"])
             {
                 var profiles=Preferences.Load(Preferences.Root).Profiles;
@@ -82,6 +83,7 @@ internal static class Program
             }
             Evaluate();
             ActivityChecks();
+            DesktopChecks.Run(Assert);
             LoginChecks();
             RelayChecks();
             LaunchTest().GetAwaiter().GetResult();
