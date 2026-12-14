@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external" or "library" or "workspace" or "recovery"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external" or "links"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -34,7 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
-        if(mode is "library" or "workspace" or "recovery")return LibrarySmoke.Run(app,opts,root,report,mode);
+        if(mode=="links")return SharedFilesTest(app,opts,root,report);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
@@ -126,6 +126,75 @@ internal static class RelaySmoke
                 throw new TimeoutException();
             }
             catch(Exception e) {File.AppendAllText(report,e.ToString());app.Shutdown(1);}
+        };
+        return app.Run(window);
+    }
+
+    static int SharedFilesTest(Application app,Preferences opts,string root,string report)
+    {
+        opts.AutoSwitch=false;
+        opts.Folder="";
+        var id=Guid.NewGuid();
+        var directory=Directory.CreateDirectory(Path.Combine(opts.Profiles[0].Directory,"projects","sample"));
+        var original=Path.Combine(directory.FullName,id+".jsonl");
+        File.WriteAllText(original,JsonSerializer.Serialize(new {type="user",cwd=root,sessionId=id}));
+        var second=Path.Combine(opts.Profiles[1].Directory,"projects","sample",id+".jsonl");
+        var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
+        async Task Wait(Func<bool> condition,string message)
+        {
+            for(int i=0;i<90;i++){if(condition())return;await Task.Delay(100);}
+            throw new Exception(message);
+        }
+        void Toggle(bool enabled)
+        {
+            window.Sharing.IsChecked=enabled;
+            window.Sharing.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        }
+        static IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject
+        {
+            if(root is T match)yield return match;
+            foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+                foreach(var item in Find<T>(child))yield return item;
+        }
+        window.Loaded+=async (_,_)=>{
+            try
+            {
+                var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
+                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled && File.Exists(second),"no session links");
+                if(!TranscriptLinks.SameFile(original,second) || opts.Folder!="" || opts.Conversations.Count!=0)
+                    throw new Exception("sharing altered launch selection");
+                Toggle(false);
+                await Wait(()=>window.Sharing.IsEnabled && !File.Exists(second),"unlink failed");
+                if(!File.Exists(original))throw new Exception("source lost");
+                Toggle(true);
+                await Wait(()=>window.Sharing.IsEnabled && File.Exists(second),"relink failed");
+                _=window.Dispatcher.BeginInvoke(new Action(()=>{
+                    var d=app.Windows.OfType<Dialog>().Single();
+                    d.Opacity=0;
+                    d.UpdateLayout();
+                    var panel=(FrameworkElement)VisualTreeHelper.GetChild(d,0);
+                    var image=new RenderTargetBitmap((int)panel.ActualWidth,(int)panel.ActualHeight,96,96,PixelFormats.Pbgra32);
+                    image.Render(panel);
+                    var png=new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(image));
+                    using var stream=File.Create(Path.Combine(root,"sessions.png"));
+                    png.Save(stream);
+                    var picker=Find<ComboBox>(d).Last();
+                    picker.SelectedIndex=1;
+                    Find<Button>(d).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if(d.IsVisible)d.DialogResult=false;
+                }),System.Windows.Threading.DispatcherPriority.Loaded);
+                window.ConnectSession.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(opts.Folder!=root || opts.Current()?.Id!=id || !rows[1].Resume || window.SessionList.SelectedIndex!=1)
+                    throw new Exception("manual connection did not restore original project and ID");
+                rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Wait(()=>File.Exists(Path.Combine(root,"resumed")),"no resume");
+                if(!rows[1].OwnsSession || opts.Current()?.RunningProfile!=opts.Profiles[1].Directory)
+                    throw new Exception("wrong profile");
+                File.WriteAllText(report,"Native links, sharing off/on, attach without folder dialog, resume from B\nPASS\n");
+                app.Shutdown(0);
+            }
+            catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
         };
         return app.Run(window);
     }
@@ -285,13 +354,15 @@ internal static class RelaySmoke
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
             return 0;
         }
-        if(mode is "workspace" or "library" or "recovery")
+        if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
+        if(mode=="links" && name=="B" && args is ["--resume",var file])
         {
-            File.WriteAllLines(Path.Combine(root,"command"),[name,Environment.CurrentDirectory,..args]);
-            for(int i=0;i<150 && !File.Exists(Path.Combine(root,"finished"));i++)Thread.Sleep(100);
+            var alias=Path.Combine(profile,"projects","sample",Path.GetFileName(file));
+            if(!TranscriptLinks.SameFile(file,alias))return 8;
+            File.WriteAllText(Path.Combine(root,"resumed"),"");
+            Thread.Sleep(800);
             return 0;
         }
-        if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
         if(mode=="independent" && args.Length==0)
         {
             File.WriteAllText(Path.Combine(root,"ready"),"");
@@ -321,7 +392,11 @@ internal static class RelaySmoke
             using var sender=Process.Start(start)!;
             sender.StandardInput.WriteLine(JsonSerializer.Serialize(new {hook_event_name=name,session_id=session,error="rate_limit",prompt_id="001"}));
             sender.StandardInput.Close();
-            if(!sender.WaitForExit(4000) || sender.ExitCode!=0)throw new Exception("hook failed");
+            if(!sender.WaitForExit(4000) || sender.ExitCode!=0)
+            {
+                File.AppendAllText(Path.Combine(root,"result.log"),name+" test hook failed\n");
+                throw new Exception("hook failed");
+            }
         }
         Notify("SessionStart");
         Notify("UserPromptSubmit");

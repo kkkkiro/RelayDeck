@@ -43,15 +43,15 @@ public partial class MainWindow : Window
         if(!preview) Width=Math.Min(Width,area.Width-12);
         foreach(var p in settings.Profiles) Insert(p);
         Fit(true);
+        FolderLabel();
         Sessions();
         UpdateLabels(Now);
         if (preview) return;
-        Loaded+=async (_,_)=>{clock.Start();CheckSessions();sessionClock.Start();_=RefreshLibrary();await Connect();};
+        Loaded+=async (_,_)=>{clock.Start();sessionClock.Start();CheckSessions();await Connect();};
         sessionClock.Tick+=(_,_)=>CheckSessions();
         Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
         clock.Tick+=async (_,_)=>{
             var now=Now;
-            if(settings.Share && now>=nextCatalogScan)_=RefreshLibrary();
             foreach(var r in accounts) r.Paint(now,settings.ShowRemainingTime);
             UpdateLabels(now);
             if(settings.Interval==0 || updating || active!=0 || cli==null) return;
@@ -59,8 +59,6 @@ public partial class MainWindow : Window
             if(now>=nextRefresh || (expired && lastAttempt is {} t && now-t>TimeSpan.FromMinutes(1))) await RefreshAll();
         };
         PreviewKeyDown+=async (_,e)=>{
-            if(e.Key==Key.K && Keyboard.Modifiers==ModifierKeys.Control && LibraryButton.IsEnabled)
-            {e.Handled=true;Library.IsOpen=true;return;}
             if(e.Key==Key.F5 && Refresh.IsEnabled) {e.Handled=true;await RefreshAll();}
         };
     }
@@ -132,49 +130,22 @@ public partial class MainWindow : Window
         UpdateLabels(Now);
     }
 
-    string Workspace=>Path.Combine(storageRoot,"Workspace");
-    string Recovery(Guid id)=>Path.Combine(storageRoot,"Recovered",id.ToString("D"));
-    bool IsRecovery(string path)=>path.StartsWith(Path.Combine(storageRoot,"Recovered")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
-
     void FolderLabel()
     {
-        var selected=settings.Current();
-        bool missing=selected!=null && (IsRecovery(settings.Folder) || !Directory.Exists(settings.Folder));
-        bool standard=settings.Folder=="" || settings.Folder==Workspace || !Directory.Exists(settings.Folder);
-        Folder.Text=missing ? "원래 폴더 없음 · 별도 작업 공간에서 대화만 이어갑니다." :
-            standard ? "기본 작업 공간  ·  "+Workspace : settings.Folder;
-        Folder.ToolTip=missing ? Recovery(selected!.Id) : Folder.Text;
-        Folder.Foreground=Ui.Brush(missing ? "#984C13" : "#405276");
-        ChooseFolder.ToolTip="원할 때만 작업 폴더를 변경하세요.";
+        bool empty=string.IsNullOrEmpty(settings.Folder);
+        Folder.Text=empty ? "새 작업은 폴더 선택 · 이어갈 대화는 기존 세션 연결" : settings.Folder;
+        Folder.ToolTip=Folder.Text;
+        ChooseFolder.Content=empty ? "폴더 선택" : "변경";
     }
-
-    void PrepareWorkspace(Conversation? selected)
+    bool Pick()
     {
-        if(Directory.Exists(settings.Folder))return;
-        string folder=selected==null ? Workspace : Recovery(selected.Id);
-        Directory.CreateDirectory(folder);
-        SetFolder(folder,selected);
-    }
-
-    void SetFolder(string folder,Conversation? selected)
-    {
-        if(selected!=null)
-        {
-            if(settings.Selected.GetValueOrDefault(selected.Folder)==selected.Id)settings.Selected.Remove(selected.Folder);
-            selected.Folder=folder;
-            settings.Selected[folder]=selected.Id;
-        }
-        else settings.Selected.Remove(folder);
-        settings.Folder=folder;
-    }
-
-    void ChooseClick(object sender,RoutedEventArgs e)
-    {
-        string? dir=Dialog.Browse(this,settings.Folder,"작업 폴더 변경");
-        if(dir==null)return;
-        SetFolder(dir,settings.Current());
+        string? dir=Dialog.Browse(this,settings.Folder,"Claude Code를 실행할 작업 폴더 선택");
+        if(dir==null) return false;
+        settings.Folder=dir;
+        FolderLabel();
         Save();
         Sessions();
+        return true;
     }
 
     void Repaint()
@@ -202,6 +173,7 @@ public partial class MainWindow : Window
         IntervalLabel.Text=settings.Interval==0 ? "수동 새로고침" : settings.Interval+"분마다 자동 조회";
         string msg=!saved ? "설정을 저장하지 못했습니다. 폴더 접근 권한을 확인하세요." :
             cli==null && !updating ? "Claude Code를 찾지 못했습니다. 위의 설정 버튼에서 claude.exe를 선택하세요." :
+            settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
             accounts.Any(r=>r.Error!=null && r.Checked!=null) ? "일부 계정을 새로 확인하지 못했습니다. 회색 막대는 마지막으로 확인된 값입니다." : "";
         NoticeText.Text=msg;
         Notice.Visibility=msg=="" ? Visibility.Collapsed : Visibility.Visible;
@@ -231,7 +203,6 @@ public partial class MainWindow : Window
     async Task RefreshAll()
     {
         if(updating) return;
-        _=RefreshLibrary();
         if(cli==null) {await Connect();return;}
         updating=true;
         lastAttempt=Now;
@@ -311,11 +282,19 @@ public partial class MainWindow : Window
         if(cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
         var intended=r.Who;
         if(!accounts.Contains(r) || r.SessionBusy) return;
+        if(!Directory.Exists(settings.Folder))
+        {
+            SessionHint.Text="새 작업은 ‘폴더 선택’, 기존 대화는 ‘기존 세션 연결’을 누르세요.";
+            ChooseFolder.Focus();
+            return;
+        }
         r.Launching=true;
         opening=true;
         Sessions();
         try
         {
+            await SyncLinks();
+            if(closed.IsCancellationRequested)return;
             var auth=await cli.Check(r.Profile,closed.Token);
             if(auth.User==null || auth.User!=intended || auth.User!=r.Who)
             {
@@ -339,6 +318,7 @@ public partial class MainWindow : Window
     }
     void Warn(string message) => MessageBox.Show(this,message,"RelayDeck",MessageBoxButton.OK,MessageBoxImage.Warning);
     async void RefreshClick(object sender,RoutedEventArgs e) => await RefreshAll();
+    void ChooseClick(object sender,RoutedEventArgs e) => Pick();
     async void SettingsClick(object sender,RoutedEventArgs e)
     {
         if(watches.Values.Any(w=>w.Pending))CancelRelayClick(sender,e);

@@ -120,72 +120,27 @@
     <Border Grid.Row="2" Background="#E8EDF6" CornerRadius="10" Margin="32,0,32,16" Padding="17,10,10,10">
       <StackPanel>
       <DockPanel>
-        <CheckBox x:Name="Sharing" Content="모든 세션 공유" VerticalAlignment="Center" VerticalContentAlignment="Center"
-                  FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="등록한 모든 계정과 작업 폴더의 대화를 한 목록에서 이어갑니다."/>
-        <Button x:Name="LibraryButton" Height="33" Margin="16,0,14,0" Padding="12,0" Click="LibraryClick"
-                ToolTip="모든 계정의 대화 검색 (Ctrl+K)" AutomationProperties.Name="전체 세션 열기">
-          <StackPanel Orientation="Horizontal">
-            <TextBlock Text="전체 세션" Foreground="#294FCE" FontWeight="Bold"/>
-            <TextBlock x:Name="LibraryCount" Foreground="#405779" Margin="7,0,10,0"/>
-            <Path Data="M0,1 L4,5 8,1" Stroke="#294FCE" StrokeThickness="1.6" VerticalAlignment="Center"/>
-          </StackPanel>
-        </Button>
-        <Button x:Name="NewSession" DockPanel.Dock="Right" Content="＋ 새 대화" Height="32" Padding="12,0"
-                Click="NewSessionClick" Margin="12,0,0,0" ToolTip="열린 대화는 유지하고 새 대화를 준비합니다."/>
-        <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-      </DockPanel>
-      <Border Height="1" Background="#D4DDEB" Margin="0,8,0,8"/>
-      <DockPanel>
-        <Button x:Name="ChooseFolder" Content="변경" DockPanel.Dock="Right" Height="29" Padding="12,0"
+        <Button x:Name="ChooseFolder" Content="폴더 선택" DockPanel.Dock="Right" Height="31" Padding="12,0"
                 Click="ChooseClick" Margin="10,0,0,0"/>
+        <TextBlock x:Name="LinkStatus" DockPanel.Dock="Right" FontSize="13" FontWeight="SemiBold"
+                   Foreground="#087460" Margin="12,0,4,0" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
         <Path VerticalAlignment="Center" Data="M1,4 Q1,2 3,2 L8,2 11,5 19,5 Q21,5 21,7 L21,16 Q21,18 19,18 L3,18 Q1,18 1,16 Z M1,8 L21,8"
               StrokeThickness="1.5" Stroke="#405881" StrokeLineJoin="Round" Fill="#F6F9FF"/>
         <TextBlock Text="작업 폴더" Margin="10,0,15,0" VerticalAlignment="Center" FontSize="13" FontWeight="Bold"/>
         <Border Width="1" Height="14" Background="#C5CFE2" Margin="0,0,14,0"/>
         <TextBlock x:Name="Folder" FontSize="14" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#405276"/>
       </DockPanel>
-      <Popup x:Name="Library" PlacementTarget="{Binding ElementName=LibraryButton}" Placement="Bottom" VerticalOffset="5"
-             AllowsTransparency="True" StaysOpen="False" Opened="LibraryOpened" PreviewKeyDown="LibraryKey">
-        <Border x:Name="LibraryPanel" Width="650" Background="White" BorderBrush="#AFBFDD" BorderThickness="1"
-                Padding="15,14,15,12" CornerRadius="10" TextOptions.TextFormattingMode="Display">
-          <StackPanel>
-            <DockPanel Margin="0,0,0,12">
-              <Button Click="RefreshLibraryClick" DockPanel.Dock="Right" Content="목록 새로고침" Height="30" Padding="10,0"/>
-              <TextBlock Text="전체 세션" FontWeight="Bold" FontSize="17" VerticalAlignment="Center"/>
-              <TextBlock x:Name="LibraryStatus" Foreground="#485F82" FontSize="13" Margin="12,0,8,0" VerticalAlignment="Center"/>
-            </DockPanel>
-            <Grid>
-              <TextBox x:Name="Query" Height="35" Padding="10,4" VerticalContentAlignment="Center" BorderBrush="#B4C6E6"
-                       TextChanged="QueryChanged" AutomationProperties.Name="세션 검색"/>
-              <TextBlock x:Name="SearchHint" Text="대화 제목, 프로젝트, 계정 또는 세션 ID 검색" Foreground="#607390"
-                         VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False" FontSize="13"/>
-            </Grid>
-            <Grid Margin="0,9,0,8">
-              <ListBox x:Name="SessionList" Height="304" BorderThickness="0" HorizontalContentAlignment="Stretch"
-                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling"
-                       PreviewMouseLeftButtonUp="PickSessionClick" AutomationProperties.Name="모든 계정의 대화">
-                <ListBox.ItemTemplate>
-                  <DataTemplate>
-                    <Border Padding="7,9" BorderBrush="#E5EBF4" BorderThickness="0,0,0,1" ToolTip="{Binding Detail}">
-                      <StackPanel>
-                        <DockPanel>
-                          <TextBlock DockPanel.Dock="Right" Text="{Binding Date}" Foreground="#536585" FontSize="12" Margin="12,0,0,0"/>
-                          <TextBlock Text="{Binding State}" Foreground="#087460" FontSize="13" FontWeight="Bold"/>
-                          <TextBlock Text="{Binding Entry.Caption}" TextTrimming="CharacterEllipsis" FontSize="14" FontWeight="SemiBold" Foreground="#192C48"/>
-                        </DockPanel>
-                        <TextBlock Text="{Binding Detail}" Foreground="#4C6082" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,4,0,0"/>
-                      </StackPanel>
-                    </Border>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock x:Name="NoResults" Foreground="#506587" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Grid>
-            <TextBlock Text="대화를 선택한 다음 원하는 계정에서 ‘이어서’를 누르세요. 작업 폴더는 자동으로 연결됩니다."
-                       Foreground="#405779" FontSize="13" TextWrapping="Wrap"/>
-          </StackPanel>
-        </Border>
-      </Popup>
+      <Border Height="1" Background="#D4DDEB" Margin="0,9,0,9"/>
+      <DockPanel>
+        <CheckBox x:Name="Sharing" Content="세션 공유" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                  FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="모든 등록 계정의 세션 파일을 연결합니다. Claude Code의 /resume에서도 같은 프로젝트의 대화를 볼 수 있습니다."/>
+        <Button x:Name="ConnectSession" Content="기존 세션 연결" DockPanel.Dock="Right" Height="31" Padding="12,0"
+                Click="ConnectClick" Margin="10,0,0,0"/>
+        <ComboBox x:Name="SessionList" Height="31" Width="255" Margin="16,0,13,0" FontSize="13"
+                  Padding="8,4" Background="White" BorderBrush="#CCD7EB" VerticalContentAlignment="Center"
+                  AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged"/>
+        <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </DockPanel>
       <DockPanel x:Name="RelayPanel" Visibility="Collapsed" Margin="0,8,0,0">
         <Button x:Name="CancelRelay" Content="전환 취소" DockPanel.Dock="Right" Height="29" Padding="12,0"
                 Click="CancelRelayClick" Margin="10,0,0,0" Visibility="Collapsed"/>

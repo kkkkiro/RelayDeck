@@ -73,6 +73,7 @@ internal static class Program
                 return 0;
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
+            if(args is ["link-audit"])return LinkChecks.Audit(Preferences.Load(Preferences.Root).Profiles);
             if (args is ["activity"])
             {
                 var profiles=Preferences.Load(Preferences.Root).Profiles;
@@ -80,20 +81,9 @@ internal static class Program
                 Console.WriteLine($"Registered {profiles.Count}, running {live.Select(s=>s.RunningProfile).Distinct().Count()}, interactive {live.Count}, desktop {live.Count(s=>s.Desktop)}");
                 return 0;
             }
-            if(args is ["catalog"])
-            {
-                var profiles=Preferences.Load(Preferences.Root).Profiles;
-                var timer=System.Diagnostics.Stopwatch.StartNew();
-                var catalog=new SessionCatalog();
-                var entries=catalog.Scan(profiles);
-                Console.WriteLine($"Entries {entries.Count}, distinct {entries.Select(s=>s.Id).Distinct().Count()}, titles {entries.Count(s=>s.Title!="")}, folders {entries.Count(s=>s.Folder!="")}, available {entries.Count(s=>Directory.Exists(s.Folder))}, {timer.ElapsedMilliseconds} ms");
-                timer.Restart();
-                Console.WriteLine($"Rescan {catalog.Scan(profiles).Count}, {timer.ElapsedMilliseconds} ms");
-                return 0;
-            }
             Evaluate();
             ActivityChecks();
-            CatalogChecks();
+            LinkChecks.Run(Assert);
             LoginChecks();
             RelayChecks();
             LaunchTest().GetAwaiter().GetResult();
@@ -169,7 +159,7 @@ internal static class Program
             Assert(!Conversation.HasMessages(transcript),"ignore launch without conversation");
             File.AppendAllText(transcript,"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"mock\"}}\n");
             Assert(session.Locate() && session.FileName==transcript && Conversation.HasMessages(transcript),"find saved conversation in account A");
-            Assert(new SessionCatalog().Scan([a,b]).Any(item=>item.FileName==transcript),"existing-session picker");
+            Assert(Conversation.Recent(a.Directory,work).Any(file=>file.FullName==transcript),"existing-session picker");
             var opts=new Preferences {Folder=work,Conversations=[session],Profiles=[a,b]};
             opts.Selected[work]=session.Id;
             session.Track(System.Diagnostics.Process.GetCurrentProcess(),a);
@@ -438,41 +428,6 @@ internal static class Program
         File.Delete(file);
         Assert(SessionActivity.Discover([a]).Count==0,"external session disappears when marker is removed");
     }
-    static void CatalogChecks()
-    {
-        var root=Directory.CreateDirectory(Path.GetFullPath("artifacts/Checks/library "+Guid.NewGuid().ToString("N")[..8])).FullName;
-        var a=new Profile("A",Path.Combine(root,"A"));
-        var b=new Profile("B",Path.Combine(root,"B"));
-        string Write(Profile profile,string project,string folder,string title)
-        {
-            string dir=Directory.CreateDirectory(Path.Combine(profile.Directory,"projects",project)).FullName;
-            string file=Path.Combine(dir,Guid.NewGuid()+".jsonl");
-            File.WriteAllLines(file,["{bad",System.Text.Json.JsonSerializer.Serialize(new {type="user",cwd=folder}),
-                new string('x',90000),System.Text.Json.JsonSerializer.Serialize(new {type="custom-title",customTitle=title})]);
-            return file;
-        }
-        string dest=Directory.CreateDirectory(Path.Combine(root,"나의 프로젝트")).FullName;
-        string selected=Write(a,"project1",dest,"테스트 대화");
-        string gone=Write(b,"project2",Path.Combine(root,"missing"),"이전 프로젝트");
-        string later=Write(b,"project3",root,"또 다른 대화");
-        File.SetLastWriteTimeUtc(later,DateTime.UtcNow.AddMinutes(1));
-        Write(b,Path.Combine("project2","subagents"),root,"ignored agent");
-        var catalog=new SessionCatalog();
-        var entries=catalog.Scan([a,b]);
-        Assert(entries.Count==3 && entries[0].FileName==later,"whole library across profiles and projects, newest first, no nested agents");
-        var item=entries.Single(x=>x.FileName==selected);
-        Assert(item.Folder==dest && item.Title=="테스트 대화" && !item.Missing,"read original directory and a title after a large message");
-        var row=new LibraryItem(item,"계정 이름",false);
-        Assert(row.Matches("테스트") && row.Matches("나의 프로젝트") && row.Matches("계정 이름") &&
-            row.Matches(item.Id.ToString()[..9]) && !row.Matches("unrelated"),"search title, path, account and ID");
-        Assert(entries.Single(x=>x.FileName==gone).Missing,"keep a session even after the original folder disappears");
-        var s=new Conversation {Id=item.Id,FileName=item.FileName,Origin=item.Origin,Folder=item.Folder};
-        Assert(s.Arguments(false).SequenceEqual(new[]{"--resume",selected}),"shared entry resumes original transcript by exact path");
-        File.AppendAllText(selected,"{\"type\":\"custom-title\",\"customTitle\":\"changed\"}\n");
-        Assert(catalog.Scan([a]).Single().Title=="changed","rescan updates title and removes disconnected account");
-        File.Delete(selected);
-        Assert(catalog.Scan([a]).Count==0,"discard removed transcripts from the library");
-    }
     static void Render()
     {
         var app=new Application();
@@ -508,32 +463,9 @@ internal static class Program
             }
             var win=new MainWindow(settings,true);
             win.Preview(rows[..number],t);
-            if(file is "preview" or "calendar")
-            {
-                win.Folder.Text=settings.Folder;
-                win.Folder.Foreground=Ui.Brush("#405276");
-                win.LibraryCount.Text="128";
-                win.SessionHint.Text=file=="preview" ? "개발 팀 실행 중  ·  주문 내역 검색 속도 개선" : "이어서  ·  주문 내역 검색 속도 개선";
-            }
+            if(file=="preview")win.LinkStatus.Text="● 세션 128개 공유 중";
             if(file=="preview")
             {
-                win.LibraryStatus.Text="128개   ·   최근 활동순";
-                string[] titles=["주문 내역 검색 속도 개선","월별 정산 내역 다운로드","일정 화면 키보드 탐색","상품 목록 이미지 최적화","모바일 로그인 오류 수정"];
-                string[] projects=["Workspace","Billing","Calendar","Shop","App"];
-                win.SessionList.ItemsSource=titles.Select((title,i)=>new LibraryItem(new SessionEntry(
-                    Guid.Parse(new[]{"7e4dc621","b4305d22","25472ad0","39d28913","ae239df8"}[i]+"-4629-447e-ad0a-172f0f74d96a"),
-                    "","",@"C:\Projects\"+projects[i],t.AddMinutes(-i*92),title),labels[(i+2)%4],i==0)).ToList();
-                var panel=win.LibraryPanel;
-                panel.Measure(new Size(650,600));
-                panel.Arrange(new Rect(0,0,650,panel.DesiredSize.Height));
-                panel.UpdateLayout();
-                var picture=new RenderTargetBitmap(650,(int)Math.Ceiling(panel.ActualHeight),96,96,PixelFormats.Pbgra32);
-                picture.Render(panel);
-                var png=new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(picture));
-                using var image=File.Create("artifacts/render/sessions.png");
-                png.Save(image);
-                Assert(image.Length>4000,"session browser off-screen UI");
                 var owner=(AccountRow)win.Rows.Children[2];
                 var origin=(AccountRow)win.Rows.Children[0];
                 Assert(owner.Activity.Total==1 && Labels(owner).Contains("● 실행 중") && !owner.Run.IsEnabled &&
