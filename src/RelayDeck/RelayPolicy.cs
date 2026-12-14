@@ -32,22 +32,27 @@ internal static class RelayPolicy
         r.Error==null && r.User!=null && r.Limits.Any(w=>
             (Common(w) || Model(w,model)) && !w.Expired(now) && w.Left<=0);
 
-    public static double Score(Readout r,string model,DateTimeOffset now)
+    public static (double Room, DateTimeOffset? NextReset) Availability(Readout r,string model,DateTimeOffset now)
     {
-        if(r.Error!=null || r.User==null || !r.Limits.Any(Common))return -1;
+        if(r.Error!=null || r.User==null || !r.Limits.Any(Common))return default;
         var windows=r.Limits.Where(w=>Common(w) || Model(w,model) || (model=="" && w.Key=="model")).ToList();
-        if(windows.Any(w=>w.Left<=0 || w.Expired(now)))return -1;
-        return windows.Min(w=>w.Left);
+        if(windows.Any(w=>w.Left<=0 || w.Expired(now)))return default;
+        // Unknown models still require headroom, but only confirmed applicable resets affect priority.
+        var next=windows.Where(w=>Common(w) || Model(w,model)).Min(w=>w.Resets);
+        return (windows.Min(w=>w.Left),next);
     }
 
     public static Profile? Choose(Preferences options, Identity owner, string model,
         IReadOnlySet<string> tried, IEnumerable<(Profile Profile, Readout Data)> candidates, DateTimeOffset now)
     {
-        return candidates.Where(x=>x.Data.User is {} user &&
+        var eligible=candidates.Where(x=>x.Data.User is {} user &&
                 !user.Email.Equals(owner.Email,StringComparison.OrdinalIgnoreCase) &&
                 !tried.Contains(user.Email) && Allowed(options,x.Profile,user))
-            .Select(x=>(x.Profile,Room:Score(x.Data,model,now)))
-            .Where(x=>x.Room>0).OrderByDescending(x=>x.Room)
-            .Select(x=>x.Profile).FirstOrDefault();
+            .Select(x=>(x.Profile,Limits:Availability(x.Data,model,now)))
+            .Where(x=>x.Limits.Room>0);
+        var ranked=options.PreferSoonestReset
+            ? eligible.OrderBy(x=>x.Limits.NextReset ?? DateTimeOffset.MaxValue).ThenByDescending(x=>x.Limits.Room)
+            : eligible.OrderByDescending(x=>x.Limits.Room);
+        return ranked.Select(x=>x.Profile).FirstOrDefault();
     }
 }

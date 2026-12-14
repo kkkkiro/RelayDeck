@@ -24,6 +24,8 @@ Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 
 
 **자동 전환은 기본으로 꺼져 있습니다.** 사용하려면 **설정 → 공유 세션 → 한도 소진 시 다른 계정으로 자동 전환**을 켜세요. 참여할 로그인 계정을 2개 이상 선택하고 **적용**을 누른 뒤 대시보드에서 공유 세션을 실행하세요. 대시보드는 열어 두세요.
 
+**전환 우선순위**에서 **잔여율이 높은 순**(기본값) 또는 **초기화가 빠른 순**을 선택할 수 있습니다. 초기화가 빠른 순은 사용 가능한 계정 중 다음 초기화까지 남은 시간이 가장 짧은 계정을 선택합니다. [두 방식의 비교와 예시](docs/guide.md#전환-우선순위)
+
 Claude Code에서 한도 오류가 발생하면 실제 소진 여부와 다른 계정의 잔여율을 다시 확인합니다. 전환 전 5초 동안 취소할 수 있습니다. 이전 터미널이 종료되면 다음 계정으로 같은 세션을 열고 작업 재개를 요청합니다. 자세한 조건은 [자동 전환 사용법](docs/guide.md#한도-소진-시-자동-전환)을 확인하세요.
 
 이전 대화와 도구 실행 결과가 다음 계정의 요청에 포함될 수 있습니다. 개인용과 업무용 자료를 분리하려면 세션 공유를 끄세요. [Anthropic 이용약관](https://www.anthropic.com/legal/consumer-terms)과 소속 조직에서 자동 사용 및 대화 공유를 허용하는 계정에만 사용하세요.
@@ -44,7 +46,7 @@ Windows x64와 .NET 10 SDK가 설치된 환경에서 저장소 루트의 PowerSh
 
 기본 검사는 가상 계정과 테스트 대화로 실행합니다. 성공하면 `release\RelayDeck.exe`가 생성됩니다. 화면 검사용 예시 이미지는 `artifacts\render\`에 저장됩니다.
 
-Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `settings`, `switch`, `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 실제 구독 대신 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
+Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `settings`, `switch`(잔여율 우선), `reset`(초기화 우선), `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
 
 | 경로 | 내용 |
 | --- | --- |

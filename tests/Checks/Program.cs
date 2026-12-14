@@ -186,6 +186,7 @@ internal static class Program
         Assert(!again.ShowRemainingTime,"calendar mode survives restart");
         var legacy=System.Text.Json.JsonSerializer.Deserialize<Preferences>("{}")!;
         Assert(legacy.ShowRemainingTime,"countdown defaults on for older settings");
+        Assert(!legacy.PreferSoonestReset,"existing settings keep remaining percentage priority");
         var local=new DateTimeOffset(2026,12,14,23,45,0,TimeSpan.FromHours(9));
         var deadline=new WindowLimit("model","Fable",35,local.AddDays(4).AddHours(3).ToUniversalTime());
         Assert(deadline.ResetText(local,true)=="4일 3시간 남음","multi-day countdown across time zones");
@@ -230,10 +231,33 @@ internal static class Program
             !RelayPolicy.Exhausted(report with {Error="unavailable"},"opus",now),"expired or failed query is not proof of exhaustion");
         Assert(RelayPolicy.Exhausted(report with {Limits=[Limit(100)]},"",now),"session exhausted");
         var tried=new HashSet<string>(StringComparer.OrdinalIgnoreCase){owner.Email};
-        var bData=new Readout(second,[Limit(20),new("week","",68,now.AddDays(3))]);
+        var bData=new Readout(second,[Limit(20),new("week","",68,now.AddMinutes(20))]);
         var cData=new Readout(third,[Limit(50)]);
-        Profile? Pick()=>RelayPolicy.Choose(p,owner,"opus",tried,[(a,new(owner,[Limit(0)])),(b,bData),(c,cData)],now);
+        Profile? Pick(string activeModel="opus")=>RelayPolicy.Choose(p,owner,activeModel,tried,[(a,new(owner,[Limit(0)])),(b,bData),(c,cData)],now);
         Assert(Pick()==c,"highest minimum remaining across applicable windows");
+        p.PreferSoonestReset=true;
+        p.Save(dir);
+        p=Preferences.Load(dir);
+        Assert(p.PreferSoonestReset && Pick()==b,"soonest reset survives restart and can prioritize weekly reset");
+        var soon=now.AddMinutes(10).ToOffset(TimeSpan.FromHours(-5));
+        bData=bData with {Limits=[Limit(80) with {Resets=soon}]};
+        Assert(Pick()==b,"compare actual session reset instants across time zones");
+        bData=bData with {Limits=[Limit(80),model with {Used=10,Resets=soon}]};
+        Assert(Pick()==b && Pick("sonnet")==c && Pick("")==c,"only the applicable model can give earlier reset priority");
+        bData=bData with {Limits=[Limit(80)]};
+        Assert(Pick()==c,"equal reset times favor higher remaining percentage");
+        cData=cData with {Limits=[Limit(10) with {Resets=null}]};
+        Assert(Pick()==b,"known reset outranks missing time even with less capacity");
+        bData=bData with {Limits=[Limit(80) with {Resets=null}]};
+        Assert(Pick()==c,"missing times on all eligible accounts fall back to remaining percentage");
+        bData=bData with {Limits=[Limit(80) with {Resets=null},new("week","",80,soon)]};
+        cData=cData with {Limits=[Limit(50)]};
+        Assert(Pick()==b,"missing session time still permits a known weekly reset");
+        bData=bData with {Limits=[Limit(5) with {Resets=now}]};
+        Assert(Pick()==c,"elapsed reset cannot be selected");
+        bData=bData with {Limits=[Limit(100) with {Resets=soon}]};
+        Assert(Pick()==c,"imminent reset does not override exhaustion");
+        bData=bData with {Limits=[Limit(20)]};
         tried.Add(third.Email.ToUpperInvariant());
         Assert(Pick()==b,"no switching back to tried accounts");
         bData=bData with {Limits=[Limit(10),model]};
@@ -285,7 +309,8 @@ internal static class Program
             if(file is "preview" or "calendar")
             {
                 settings.AutoSwitch=file=="preview";
-                foreach(var p in settings.Profiles.Take(2))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
+                settings.PreferSoonestReset=file=="preview";
+                foreach(var p in settings.Profiles.Take(3))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
                 var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
                     Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
                 settings.Conversations.Add(s);

@@ -7,6 +7,7 @@ namespace RelayDeck;
 
 internal static class Ui
 {
+    public static string SwitchPriority(bool soonest) => soonest ? "초기화가 빠른 순" : "잔여율이 높은 순";
     public static SolidColorBrush Brush(string hex)
     {
         var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)!);

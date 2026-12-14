@@ -14,11 +14,12 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("switch" or "cancel" or "disabled" or "throttle" or "empty" or "settings"))return 2;
+        if(mode is not ("switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
-        var opts=new Preferences {AutoSwitch=mode!="disabled",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
-        foreach(var name in new[]{"A","B"})
+        var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
+        bool expectSwitch=mode is "switch" or "reset";
+        foreach(var name in new[]{"A","B","C"})
         {
             var profile=new Profile(name,Directory.CreateDirectory(Path.Combine(root,name)).FullName);
             opts.Profiles.Add(profile);
@@ -55,13 +56,15 @@ internal static class RelaySmoke
                     }
                     bool target=File.Exists(Path.Combine(root,"resumed"));
                     bool requested=File.Exists(Path.Combine(root,"exit-request"));
-                    if(mode=="switch" && target && requested && opts.Current()?.RunningProfile==opts.Profiles[1].Directory)
+                    if(expectSwitch && target && requested)
                     {
+                        var expected=opts.Profiles[mode=="reset" ? 2 : 1];
+                        if(opts.Current()?.RunningProfile!=expected.Directory)throw new Exception("wrong target");
                         File.AppendAllText(report,"PASS\n");
                         app.Shutdown(0);return;
                     }
-                    if(mode!="switch" && (target || requested))throw new Exception("unexpected switch");
-                    if(mode!="switch" && File.Exists(Path.Combine(root,"ready")) &&
+                    if(!expectSwitch && (target || requested))throw new Exception("unexpected switch");
+                    if(!expectSwitch && File.Exists(Path.Combine(root,"ready")) &&
                         (mode=="disabled" && window.RelayPanel.Visibility==Visibility.Collapsed ||
                          mode=="cancel" && text.Contains("취소했습니다") ||
                          mode=="empty" && text.Contains("전환할 계정이 없습니다") ||
@@ -98,20 +101,24 @@ internal static class RelaySmoke
         window.Loaded+=(_,_)=>{
             try
             {
-                foreach(bool enabled in new[]{true,false})
+                foreach(var (enabled,soonest) in new[]{(true,true),(false,true),(true,false)})
                 {
+                    bool restored=false;
                     window.Dispatcher.BeginInvoke(new Action(()=>{
                         var dialog=app.Windows.OfType<Dialog>().Single();
                         dialog.Opacity=0;
                         var boxes=Find<CheckBox>(dialog).ToList();
+                        var priority=Find<RadioButton>(dialog).Where(r=>r.GroupName=="SwitchPriority").ToList();
+                        restored=priority.Count==2 && priority[opts.PreferSoonestReset ? 1 : 0].IsChecked==true;
                         foreach(var box in boxes)
                         {
                             if(!enabled && box!=boxes[0])continue;
                             box.IsChecked=enabled;
                             box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                         }
+                        if(enabled && restored)priority[soonest ? 1 : 0].IsChecked=true;
                         dialog.UpdateLayout();
-                        if(enabled)
+                        if(enabled && soonest)
                         {
                             var panel=(FrameworkElement)VisualTreeHelper.GetChild(dialog,0);
                             var image=new RenderTargetBitmap((int)panel.ActualWidth,(int)panel.ActualHeight,96,96,PixelFormats.Pbgra32);
@@ -125,7 +132,9 @@ internal static class RelaySmoke
                     }),System.Windows.Threading.DispatcherPriority.Loaded);
                     window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     var read=Preferences.Load(opts.Folder);
-                    if(read.AutoSwitch!=enabled || read.SwitchAccounts.Count!=2 ||
+                    if(!restored || read.AutoSwitch!=enabled || read.SwitchAccounts.Count!=3 ||
+                        read.PreferSoonestReset!=soonest || !read.ShowRemainingTime ||
+                        (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
                 }
                 File.WriteAllText(report,"PASS\n");app.Shutdown(0);
@@ -151,13 +160,14 @@ internal static class RelaySmoke
         if(args.Contains("-p"))
         {
             Console.ReadLine();
-            int used=(name=="A" && mode!="throttle") || mode=="empty" ? 100 : 10;
+            int used=(name=="A" && mode!="throttle") || mode=="empty" ? 100 : name=="C" ? 75 : 10;
+            var reset=DateTimeOffset.UtcNow.AddMinutes(name=="C" ? 15 : 120);
             Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
-                subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used}}}}}));
+                subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
             return 0;
         }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
-        if(name=="B")
+        if(name is "B" or "C")
         {
             if(!File.Exists(Path.Combine(root,"exit-request")) || args.Length!=5 || args[0]!="--resume" ||
                args[1]!=File.ReadAllText(Path.Combine(root,"file")) || args[2]!="--settings" || args[4]!=RelayPolicy.ContinuePrompt)return 4;

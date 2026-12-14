@@ -167,6 +167,26 @@ internal sealed partial class Dialog : Window
             VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
         d.body.Children.Add(auto);
         var panel=new StackPanel();
+        panel.Children.Add(Caption("전환 우선순위"));
+        var priorities=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
+        RadioButton Priority(bool soonest) => new() {
+            Content=Ui.SwitchPriority(soonest),GroupName="SwitchPriority",IsChecked=current.PreferSoonestReset==soonest,
+            VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0)
+        };
+        var byRemaining=Priority(false);
+        var byReset=Priority(true);
+        priorities.Children.Add(byRemaining);
+        priorities.Children.Add(byReset);
+        panel.Children.Add(priorities);
+        var hint=Info("");
+        void DescribePriority() => hint.Text=byReset.IsChecked==true
+            ? "5시간·주간·사용 모델 한도 중 가장 먼저 초기화되는 시각을 비교합니다. 시각이 같으면 잔여율이 높은 계정을 선택합니다."
+            : "계정마다 5시간·주간·사용 모델 한도 중 가장 낮은 잔여율을 비교해 여유가 가장 큰 계정을 선택합니다.";
+        byRemaining.Checked+=(_,_)=>DescribePriority();
+        byReset.Checked+=(_,_)=>DescribePriority();
+        DescribePriority();
+        panel.Children.Add(hint);
+        panel.Children.Add(Caption("참여 계정"));
         panel.Children.Add(Info("이전 대화와 도구 결과가 다음 계정에 전달되고, 작업 재개 요청이 자동으로 전송됩니다. 공유가 허용된 계정만 선택하세요."));
         var choices=new List<(CheckBox Box,string Key,string Login)>();
         foreach(var account in accounts)
@@ -218,6 +238,7 @@ internal sealed partial class Dialog : Window
             current.Interval=options[selector.SelectedIndex];
             current.ShowRemainingTime=remaining.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;
+            current.PreferSoonestReset=byReset.IsChecked==true;
             if(current.AutoSwitch)
                 current.SwitchAccounts=choices.Where(x=>x.Box.IsChecked==true && x.Key.Length!=0).Select(x=>x.Key).ToHashSet();
             current.Executable=custom;

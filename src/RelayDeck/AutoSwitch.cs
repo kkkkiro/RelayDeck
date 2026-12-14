@@ -22,14 +22,15 @@ public partial class MainWindow
             .Select(a=>a.Who!.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var current=settings.Current();
         var watch=current==null ? null : watches.GetValueOrDefault(current.Id);
+        string priority=Ui.SwitchPriority(settings.PreferSoonestReset);
         RelayText.Text=!settings.Share ? "세션 공유를 켜면 자동 전환을 사용할 수 있습니다." :
             relayMessage!="" ? relayMessage :
             count<2 ? "설정에서 로그인한 계정을 2개 이상 선택하세요." :
             watch!=null && Active(watch) ? watch.Confirmed
-                ? $"{watch.Profile.Label} · 한도 오류 감지 중  ·  참여 계정 {count}개"
+                ? $"{watch.Profile.Label} · 한도 오류 감지 중  ·  참여 계정 {count}개  ·  {priority}"
                 : "Claude Code 연결 대기 중 · 터미널의 초기 안내와 훅 설정을 확인하세요." :
             current?.Pid>0 ? "현재 창은 자동 전환 대상이 아닙니다. 선택한 계정에서 다시 실행하세요." :
-            $"참여 계정 {count}개 · 한도가 소진되면 잔여율이 가장 높은 계정으로 같은 대화를 이어갑니다.";
+            $"참여 계정 {count}개 · {priority}으로 계정을 선택해 같은 대화를 이어갑니다.";
     }
     void Disarm(Guid id)
     {
@@ -192,7 +193,7 @@ public partial class MainWindow
                 Validate();
                 if(auth.User!=next || !RelayPolicy.Allowed(settings,target,next) ||
                     !accounts.Any(r=>r.Profile==target && r.Who==next && !r.SigningIn) ||
-                    !RelayPolicy.Exhausted(source.Data,model,Now) || RelayPolicy.Score(data,model,Now)<=0 ||
+                    !RelayPolicy.Exhausted(source.Data,model,Now) || RelayPolicy.Availability(data,model,Now).Room<=0 ||
                     !Directory.Exists(s.Folder) || LimitFailure.Latest(s,w.Prompt)?.Message!=failure.Message)
                     throw new OperationCanceledException();
             }
