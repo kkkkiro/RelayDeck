@@ -131,7 +131,7 @@ internal static class DesktopExit
                 {
                     if(!profile.Open)continue;
                     if(!verified.TryGetValue(profile,out var owners) || !owners.Any(Alive))
-                        owners=DisplayOwners(profile,profile.LaunchOptions(executable).FileName);
+                        owners=DisplayOwners(profile,executable??DesktopProfile.ApplicationPath());
                     if(owners.Length==0 || !profile.Open)continue;
                     next[profile]=owners;
                     active.Add(profile.Config);

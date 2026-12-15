@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 
 namespace RelayDeck;
 
-// Desktop stores Code sidebar records separately from the shared JSONL transcripts.
-// Copy only session metadata. Never copy login state, permissions, MCP settings, or scheduled tasks.
+// Desktop stores Code sidebar records separately from the JSONL transcripts.
+// Never copy login state, permissions, MCP settings, or scheduled tasks.
 internal sealed class DesktopSessions(string storageRoot)
 {
     internal readonly record struct Result(int Total,int Shared,int Pending,int Errors,int Written,int Conflicts=0);
@@ -82,7 +82,7 @@ internal sealed class DesktopSessions(string storageRoot)
     }
 
     public Result Sync(IEnumerable<DesktopProfile> accounts,bool apply=true,CancellationToken token=default,
-        DesktopProfile? destination=null)
+        DesktopProfile? destination=null,bool includeTranscripts=true)
     {
         var targets=accounts.DistinctBy(a=>a.Data,StringComparer.OrdinalIgnoreCase).ToList();
         if(destination!=null && !targets.Contains(destination))throw new InvalidDataException();
@@ -117,6 +117,7 @@ internal sealed class DesktopSessions(string storageRoot)
             catch(Exception e) when(ReadFailure(e)){return new(0,0,0,errors+1,0);}
         }
         foreach(var path in cache.Keys.Where(k=>!seen.Contains(k)).ToArray())cache.Remove(path);
+        var transcripts=includeTranscripts && targets.Count>1 ? new DesktopTranscripts(targets,token) : null;
         var backup=Path.Combine(storageRoot,"DesktopBackups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]);
         foreach(var (name,rows) in groups)
         {
@@ -131,15 +132,20 @@ internal sealed class DesktopSessions(string storageRoot)
                 }
                 catch(Exception e) when(ReadFailure(e)){errors++;continue;}
             }
+            DesktopTranscripts.Transcript? transcript;
+            try {transcript=transcripts?.Resolve(newest.Conversation,newest.Cwd);}
+            catch(Exception e) when(ReadFailure(e)){errors++;conflicts++;continue;}
             bool complete=true;
             foreach(var target in targets)
             {
                 // Read all sources and deletion markers, but only publish and verify the requested destination.
                 if(destination!=null && target!=destination)continue;
                 rows.TryGetValue(target,out var old);
-                if(old!=null && (old.Activity,old.Turns,old.TitleAt)==(newest.Activity,newest.Turns,newest.TitleAt))continue;
                 try
                 {
+                    if(transcript!=null && !DesktopTranscripts.Ensure(transcript,target,apply))
+                    {complete=false;pending++;continue;}
+                    if(old!=null && (old.Activity,old.Turns,old.TitleAt)==(newest.Activity,newest.Turns,newest.TitleAt))continue;
                     if(!apply || target.Open){complete=false;pending++;continue;}
                     if(targets.Any(p=>File.Exists(Path.Combine(p.Cards,"deleted_"+name[6..^5]))))throw new IOException();
                     Publish(target,name,newest,old,backup);

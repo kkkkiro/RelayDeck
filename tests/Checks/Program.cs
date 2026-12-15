@@ -27,6 +27,7 @@ internal static class Program
                 return 0;
             }
             if(args is ["relay-smoke",var mode])return RelaySmoke.Run(mode);
+            if(Environment.GetEnvironmentVariable("RELAYDECK_EXPECTED_CONFIG")!=null)return DesktopChecks.ProbeChild(args);
             if(Environment.GetEnvironmentVariable("RELAYDECK_SMOKE_ROOT") is {} testRoot)
                 return RelaySmoke.MockCli(testRoot,args);
             if (Environment.GetEnvironmentVariable("RELAYDECK_TEST_CHILD")=="1")
@@ -74,6 +75,7 @@ internal static class Program
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
             if(args is ["desktop-audit"])return DesktopChecks.Audit();
+            if(args is ["desktop-account-audit"])return DesktopChecks.AuditAccounts();
             if(args is ["desktop-sessions-audit"])return DesktopChecks.AuditSessions();
             if(args is ["release-audit"])
             {

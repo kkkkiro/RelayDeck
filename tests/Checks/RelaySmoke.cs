@@ -151,6 +151,7 @@ internal static class RelaySmoke
             {
                 var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
                 await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled);
+                foreach(var p in opts.Profiles)File.Delete(Path.Combine(p.Directory,"auth-confirmed"));
                 if(mode is "desktop-switch" or "desktop-keep")
                 {
                     Process Open(int index)=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!){
@@ -164,6 +165,9 @@ internal static class RelaySmoke
                             await Wait(()=>targets[0].Open && rows[0].DesktopRunning && window.Sharing.IsEnabled);
                             var saved="local_"+Guid.NewGuid();
                             var transcript=Guid.NewGuid();
+                            string History(int index)=>Path.Combine(targets[index].Config,"projects","test",transcript+".jsonl");
+                            Directory.CreateDirectory(Path.GetDirectoryName(History(0))!);
+                            File.WriteAllText(History(0),"saved");
                             File.WriteAllText(Path.Combine(targets[0].Cards,saved+".json"),JsonSerializer.Serialize(
                                 new{sessionId=saved,cliSessionId=transcript,cwd=root}));
                             var earlier="local_"+Guid.NewGuid();
@@ -175,7 +179,7 @@ internal static class RelaySmoke
                             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                             await Wait(()=>targets[1].Open && rows[1].DesktopRunning && !rows[1].Launching);
                             if(first.HasExited || !targets[0].Open || !rows[0].DesktopRunning || rows[2].DesktopRunning ||
-                                File.Exists(Path.Combine(targets[0].Cards,earlier+".json")) ||
+                                File.Exists(Path.Combine(targets[0].Cards,earlier+".json")) || !File.Exists(History(1)) ||
                                 !File.ReadAllText(Path.Combine(targets[1].Cards,saved+".json")).Contains(transcript.ToString()))
                                 throw new Exception("A must stay open and unchanged, B must have the same saved transcript");
                             File.WriteAllText(report,"A stayed open, B received the saved session before launch, both Desktop owners highlighted\nPASS\n");
@@ -218,6 +222,9 @@ internal static class RelaySmoke
                     string file=Path.Combine(root,index==0?"opened-default":"opened-account3");
                     await Wait(()=>!rows[index].Launching && File.Exists(file));
                 }
+                foreach(var p in opts.Profiles)
+                    if(!File.Exists(Path.Combine(p.Directory,"auth-confirmed")))
+                        throw new Exception("Desktop opened without a fresh CLI login check on "+p.Label);
                 if(opts.Folder!="" || opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
                     !window.ChooseFolder.IsVisible || !window.SessionList.IsVisible || !window.ConnectSession.IsVisible ||
                     !window.SessionHint.Text.Contains("세션 1개 공유 중"))throw new Exception("unexpected 1.7 controls or session state");
@@ -401,6 +408,7 @@ internal static class RelaySmoke
         var login=Login(name);
         if(args is ["auth","status"])
         {
+            if(mode.StartsWith("desktop"))File.WriteAllText(Path.Combine(profile,"auth-confirmed"),"");
             Console.WriteLine(JsonSerializer.Serialize(new {loggedIn=true,authMethod="claude.ai",configDirectory=profile,
                 subscriptionType=login.Plan,email=login.Email,orgId=login.Organization}));
             return 0;
@@ -418,7 +426,8 @@ internal static class RelaySmoke
         {
             string target=Path.Combine(root,"DesktopProfiles","account2");
             if(args is ["--mock-desktop",var source,_])target=source;
-            else if(args.Length!=1 || args[0]!="--user-data-dir="+target ||
+            else if(name!="B" || !File.Exists(Path.Combine(profile,"auth-confirmed")) ||
+                args.Length!=1 || args[0]!="--user-data-dir="+target ||
                 Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=2)return 10;
             using var owner=File.Open(Path.Combine(target,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None);
             for(int i=0;i<350 && !File.Exists(Path.Combine(root,"finish-keep"));i++)Thread.Sleep(100);
@@ -441,7 +450,8 @@ internal static class RelaySmoke
                 return app.Run(owner);
             }
             var target=Path.Combine(root,"DesktopProfiles","account2");
-            if(args.Length!=1 || args[0]!="--user-data-dir="+target ||
+            if(name!="B" || !File.Exists(Path.Combine(profile,"auth-confirmed")) ||
+                args.Length!=1 || args[0]!="--user-data-dir="+target ||
                 Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=3)return 10;
             File.WriteAllText(Path.Combine(root,"ordered"),"");
             return 0;
@@ -452,6 +462,7 @@ internal static class RelaySmoke
             {
                 string[] expected=key=="default" ? [] : ["--user-data-dir="+Path.Combine(root,"DesktopProfiles",key)];
                 if(!args.SequenceEqual(expected))continue;
+                if(name!=(key=="default" ? "A" : key=="account2" ? "B" : "C"))return 11;
                 File.WriteAllText(Path.Combine(root,"opened-"+key),"");
                 return 0;
             }

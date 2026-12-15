@@ -1,9 +1,108 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using RelayDeck;
 
 internal static class DesktopChecks
 {
+    static readonly string[] Overrides=["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS","CLAUDE_CODE_OAUTH_TOKEN","CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK","CLAUDE_CODE_USE_MANTLE","CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_SESSION_ACCESS_TOKEN","CLAUDE_CODE_PROJECT_DIR_NAME"];
+
+    // The second process represents an SDK invoked without an explicit configuration.
+    public static int ProbeChild(string[] args)
+    {
+        if(Environment.GetEnvironmentVariable("RELAYDECK_LIVE_AUTH")=="1")
+        {
+            var settings=Preferences.Load(Preferences.Root);
+            string expected=Environment.GetEnvironmentVariable("RELAYDECK_EXPECTED_CONFIG")!;
+            var desktop=DesktopProfile.Find(settings.Profiles).Single(p=>Preferences.Same(p.Config,expected));
+            var cli=Claude.Resolve(settings.Executable)!;
+            // Deliberately inherit the launch environment as an ordinary grandchild.
+            // Calling Claude.Options here would mask a bad Desktop environment.
+            var start=new ProcessStartInfo(cli.Exe){UseShellExecute=false,CreateNoWindow=true,
+                WorkingDirectory=cli.QueryFolder,RedirectStandardOutput=true,RedirectStandardError=true};
+            if(cli.Script!=null)start.ArgumentList.Add(cli.Script);
+            start.ArgumentList.Add("auth");
+            start.ArgumentList.Add("status");
+            using var proc=Process.Start(start)!;
+            var output=proc.StandardOutput.ReadToEndAsync();
+            var errors=proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            if(!proc.WaitForExit(20000)){proc.Kill(true);return 13;}
+            if(proc.ExitCode!=0)return 14;
+            using var status=JsonDocument.Parse(output.GetAwaiter().GetResult());
+            var row=status.RootElement;
+            return row.Str("authMethod")=="claude.ai" && row.Str("email")!="" && desktop.Matches(row.Str("email")) &&
+                Guid.TryParse(row.Str("orgId"),out var org) && org==desktop.Org &&
+                Preferences.Same(expected,Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")!) &&
+                (row.Str("configDirectory")=="" || Preferences.Same(expected,row.Str("configDirectory"))) ? 0 : 15;
+        }
+        if(args is ["--probe-child"])
+        {
+            var config=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            return config==Environment.GetEnvironmentVariable("RELAYDECK_EXPECTED_CONFIG") &&
+                Overrides.All(key=>Environment.GetEnvironmentVariable(key)==null) ? 0 : 11;
+        }
+        using var child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+            {UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--probe-child"}})!;
+        return child.WaitForExit(8000) ? child.ExitCode : 12;
+    }
+
+    public static int AuditAccounts()
+    {
+        var settings=Preferences.Load(Preferences.Root);
+        var profiles=DesktopProfile.Find(settings.Profiles);
+        if(profiles.Count!=settings.Profiles.Count || profiles.Count==0)return 1;
+        foreach(var profile in profiles)
+        {
+            var start=profile.LaunchOptions(Environment.ProcessPath);
+            start.CreateNoWindow=true;
+            start.Environment["RELAYDECK_EXPECTED_CONFIG"]=profile.Config;
+            start.Environment["RELAYDECK_LIVE_AUTH"]="1";
+            using var probe=Process.Start(start)!;
+            if(!probe.WaitForExit(25000))return 2;
+            Console.WriteLine($"Row {profiles.IndexOf(profile)+1}: inherited CLI account/organization match = {probe.ExitCode==0}");
+            if(probe.ExitCode!=0)return probe.ExitCode;
+        }
+        return 0;
+    }
+
+    static void CheckEnvironment(Action<bool,string> check,List<DesktopProfile> targets)
+    {
+        const string scrub="CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+        var old=Overrides.Append("CLAUDE_CONFIG_DIR").Append(scrub).ToDictionary(key=>key,Environment.GetEnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(scrub,"1");
+            bool refused=false;
+            try {targets[1].LaunchOptions(Environment.ProcessPath);}
+            catch(InvalidOperationException){refused=true;}
+            check(refused && Environment.GetEnvironmentVariable(scrub)=="1",
+                "refuse unsafe Desktop inheritance without disabling the user's environment scrub");
+            Environment.SetEnvironmentVariable(scrub,null);
+            foreach(var key in Overrides)Environment.SetEnvironmentVariable(key,"dummy");
+            Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR",targets[2].Config);
+            var launches=targets.Take(2).Select(d=>{
+                var info=d.LaunchOptions(Environment.ProcessPath);
+                info.CreateNoWindow=true;
+                info.Environment["RELAYDECK_EXPECTED_CONFIG"]=d.Config;
+                return Process.Start(info)!;
+            }).ToArray();
+            try
+            {
+                var exits=launches.Select(p=>p.WaitForExit(12000) ? p.ExitCode : -1).ToArray();
+                check(exits.SequenceEqual(new[]{0,0}),
+                    "default and custom Desktop children must inherit only their own account, exits "+string.Join(',',exits));
+            }
+            finally {foreach(var proc in launches)proc.Dispose();}
+            check(Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")==targets[2].Config &&
+                Overrides.All(key=>Environment.GetEnvironmentVariable(key)=="dummy"),"Desktop launches leave the parent environment intact");
+        }
+        finally {foreach(var (key,value) in old)Environment.SetEnvironmentVariable(key,value);}
+    }
+
     public static int AuditSessions()
     {
         var settings=Preferences.Load(Preferences.Root);
@@ -134,11 +233,45 @@ internal static class DesktopChecks
             JsonNode.Parse(File.ReadAllText(PathFor(0)))!["cliSessionId"]!.GetValue<Guid>()==next &&
             sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,0),"follow multiple rewinds once without rewriting the same records");
     }
+    static void CheckTranscripts(Action<bool,string> check,string root,List<DesktopProfile> targets,Guid id)
+    {
+        var a=targets[0];var b=targets[1];var c=targets[2];
+        var sync=new DesktopSessions(root);
+        string Dir(DesktopProfile p)=>Path.Combine(p.Config,"projects",
+            System.Text.RegularExpressions.Regex.Replace(root,"[^a-zA-Z0-9]","-"));
+        string Transcript(DesktopProfile p)=>Path.Combine(Dir(p),id+".jsonl");
+        Directory.CreateDirectory(Dir(a));
+        File.WriteAllText(Transcript(a),"first turn\n");
+        var unrelated=Guid.NewGuid()+".jsonl";
+        File.WriteAllText(Path.Combine(Dir(a),unrelated),"terminal only");
+        File.WriteAllText(Path.Combine(Dir(a),"settings.json"),"do not share");
+        var pending=sync.Sync(targets,false,destination:b);
+        check(pending.Pending==1 && !File.Exists(Transcript(b)),"dry run detects missing history even with up-to-date Desktop cards");
+        using(var locked=File.Open(Path.Combine(b.Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets,destination:b).Pending==1 && !File.Exists(Transcript(b)),"never add history to an open Desktop target");
+        using(var locked=File.Open(Path.Combine(a.Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets,destination:b).Shared==1 && File.Exists(Transcript(b)) && !File.Exists(Transcript(c)) &&
+                !File.Exists(Path.Combine(Dir(b),unrelated)) && !File.Exists(Path.Combine(Dir(b),"settings.json")),
+                "share only the saved Code transcript with the selected closed account");
+        File.AppendAllText(Transcript(b),"second turn\n");
+        check(File.ReadAllText(Transcript(a))=="first turn\nsecond turn\n" && sync.Sync(targets).Shared==1 &&
+            File.ReadAllText(Transcript(c))==File.ReadAllText(Transcript(a)) && sync.Sync(targets,false).Pending==0,
+            "each account keeps the same transcript through subsequent switches");
+        var other=Directory.CreateDirectory(Path.Combine(a.Config,"projects","other-project"));
+        File.WriteAllText(Path.Combine(other.FullName,id+".jsonl"),"unrelated project");
+        check(sync.Sync(targets).Shared==1 && !Directory.Exists(Path.Combine(b.Config,"projects","other-project")),
+            "use the Desktop working directory when another project has the same transcript ID");
+        File.Delete(Transcript(c));
+        File.WriteAllText(Transcript(c),"different history");
+        check(sync.Sync(targets).Errors>0 && File.ReadAllText(Transcript(c))=="different history" &&
+            File.ReadAllText(Transcript(a))=="first turn\nsecond turn\n","refuse divergent transcript files without overwriting either");
+    }
     public static void Run(Action<bool,string> check)
     {
         var root=Directory.CreateDirectory(Path.GetFullPath("artifacts/Checks/Desktop "+Guid.NewGuid().ToString("N")[..8])).FullName;
         var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
         var targets=Setup(root,profiles);
+        CheckEnvironment(check,targets);
         var a=targets[0];var b=targets[1];var c=targets[2];
         const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
         var second=main+" \"--user-data-dir="+b.Data+"\"";
@@ -177,6 +310,7 @@ internal static class DesktopChecks
             Directory.EnumerateFiles(Path.Combine(root,"DesktopBackups"),"local_*",SearchOption.AllDirectories).Count()==2,
             "preserve target profile settings and back up changed records");
         check(sync.Sync(targets).Written==0,"idempotent Desktop sync");
+        CheckTranscripts(check,root,targets,cli);
         File.WriteAllText(PathFor(c),Card(50,Guid.NewGuid()));
         check(sync.Sync(targets).Errors==1,"block conflicting transcript IDs");
         File.WriteAllText(Path.Combine(a.Cards,"deleted_"+id),"1");

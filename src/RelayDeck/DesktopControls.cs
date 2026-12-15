@@ -34,7 +34,8 @@ public partial class MainWindow
                     var (matches,result)=await Task.Run(()=>
                     {
                         var list=FindDesktops(profiles);
-                        return (list,share ? desktopSessions.Sync(list,token:closed.Token) : default);
+                        // Check the underlying files once at launch, not on every sidebar poll.
+                        return (list,share ? desktopSessions.Sync(list,token:closed.Token,includeTranscripts:false) : default);
                     });
                     if(closed.IsCancellationRequested)return;
                     int count=matches.DistinctBy(d=>d.Data,StringComparer.OrdinalIgnoreCase).Count();
@@ -77,9 +78,14 @@ public partial class MainWindow
             SessionHint.Text="Desktop 계정 확인 중…";
             var matches=await Task.Run(()=>FindDesktops(profiles),token);
             var desktop=matches.SingleOrDefault(d=>Preferences.Same(d.Config,row.Profile.Directory));
-            if(desktop==null || row.Who!=user || !desktop.Matches(user.Email) ||
+            if(desktop==null || cli==null || string.IsNullOrWhiteSpace(user.Email) || row.Who!=user || !desktop.Matches(user.Email) ||
                 (Guid.TryParse(user.Organization,out var org) && desktop.Org!=org))
                 throw new InvalidOperationException("계정과 조직이 일치하는 Claude Desktop 프로필을 확인할 수 없습니다. Desktop 로그인을 확인하세요.");
+            // The dashboard may still show a cached login. Recheck the exact CLI
+            // configuration before closing a window or sharing any session.
+            var current=await cli.Check(row.Profile,token);
+            if(current.User!=user || !desktop.Matches(user.Email))
+                throw new InvalidOperationException("선택한 계정의 Claude Code 로그인이 바뀌었습니다. 한도를 새로고침하고 계정을 확인하세요.");
             var targets=matches.DistinctBy(d=>d.Data,StringComparer.OrdinalIgnoreCase).ToArray();
             if(targets.Length!=profiles.Length)
                 throw new InvalidOperationException("모든 계정의 Desktop 프로필을 확인하지 못했습니다. 기존 창을 유지합니다.");

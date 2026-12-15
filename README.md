@@ -40,7 +40,7 @@ Claude Code에서 한도 오류가 발생하면 실제 소진 여부와 다른 �
 
 ## 데이터와 호환성
 
-- 로그인은 Claude Code가 처리합니다. RelayDeck은 각 계정에 별도 `CLAUDE_CONFIG_DIR`를 지정합니다.
+- RelayDeck에서 새로 여는 Desktop과 터미널에 계정별 `CLAUDE_CONFIG_DIR`를 지정합니다. 업데이트 전에 열어 둔 Desktop은 작업을 저장하고 **실행**으로 다시 열어야 적용됩니다. 별도로 시작한 작업은 해당 작업을 다시 실행해야 합니다. [계정별 실행과 세션 파일](docs/guide.md#계정별-실행과-세션-파일)
 - 앱 설정은 `%LOCALAPPDATA%\RelayDeck\dashboard.json`에 저장합니다. 이전 버전의 설정이 있으면 최초 실행 시 계정 및 대화 경로를 가져오고 원본을 유지합니다.
 - 사용량은 모델 프롬프트 없이 Claude Code의 실험적 `get_usage` 요청으로 가져옵니다. CLI 2.1.310에서 확인했으며, 응답 형식이 바뀌면 조회 기능에 영향을 줄 수 있습니다.
 

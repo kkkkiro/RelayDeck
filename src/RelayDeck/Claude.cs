@@ -15,6 +15,8 @@ internal sealed record Claude(string Exe, string? Script = null)
     static readonly string[] Remove = [
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_API_KEY_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_PROJECT_DIR_NAME", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
         "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
         "CLAUDE_CODE_USE_GATEWAY", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CODE_PROFILE",
         "CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID",
@@ -53,6 +55,15 @@ internal sealed record Claude(string Exe, string? Script = null)
         return null;
     }
 
+    // Desktop and CLI must start with the same account. Keep this process-local so
+    // two Desktop windows (and their independently launched SDKs) can coexist.
+    internal static void SetAccount(ProcessStartInfo start,string? config)
+    {
+        foreach(var key in Remove)start.Environment.Remove(key);
+        if(config==null)start.Environment.Remove("CLAUDE_CONFIG_DIR");
+        else start.Environment["CLAUDE_CONFIG_DIR"]=config;
+    }
+
     internal ProcessStartInfo Options(Profile? profile, string folder, bool background, params string[] arguments)
     {
         var p = new ProcessStartInfo(Exe) {
@@ -61,9 +72,7 @@ internal sealed record Claude(string Exe, string? Script = null)
         };
         if (Script != null) p.ArgumentList.Add(Script);
         foreach (var argument in arguments) p.ArgumentList.Add(argument);
-        foreach (var key in Remove) p.Environment.Remove(key);
-        p.Environment.Remove("CLAUDE_CONFIG_DIR");
-        if (profile != null) p.Environment["CLAUDE_CONFIG_DIR"] = profile.Directory;
+        SetAccount(p,profile?.Directory);
         if (background)
         {
             p.StandardInputEncoding = new UTF8Encoding(false);

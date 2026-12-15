@@ -78,7 +78,7 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
         return result;
     }
 
-    static string ApplicationPath()
+    internal static string ApplicationPath()
     {
         using var packages=Registry.CurrentUser.OpenSubKey(
             @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
@@ -104,6 +104,12 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
     {
         var start=new ProcessStartInfo(app??ApplicationPath()){UseShellExecute=false};
         if(!Default)start.ArgumentList.Add("--user-data-dir="+Data);
+        Claude.SetAccount(start,Config);
+        // Claude Code's optional subprocess scrub strips CLAUDE_CONFIG_DIR as
+        // well as secrets. Don't turn a user's security setting off to launch.
+        if(start.Environment.TryGetValue("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",out var scrub) &&
+            scrub?.ToLowerInvariant() is "1" or "true" or "yes" or "on")
+            throw new InvalidOperationException("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB 설정으로 하위 작업에 계정 폴더를 전달할 수 없어 실행을 중단했습니다.");
         return start;
     }
     public void Launch(string email,string? testExecutable=null)
