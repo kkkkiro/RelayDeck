@@ -110,16 +110,29 @@ internal static class DesktopExit
                 $"WHERE Name='Claude.exe' AND SessionId={self.SessionId}");
             foreach(dynamic candidate in list)
             {
-                if((string?)candidate.ExecutablePath is not {} path || !Preferences.Same(path,exe) ||
-                    (string?)candidate.CommandLine is not {} args || !MatchesCommand(profile,args))continue;
-                using var proc=Process.GetProcessById((int)candidate.ProcessId);
-                if(proc.SessionId!=self.SessionId || proc.MainModule?.FileName is not {} image ||
-                    !Preferences.Same(image,exe) || proc.HasExited)continue;
-                long start=proc.StartTime.ToFileTimeUtc();
-                return [new Instance {Pid=proc.Id,Created=new FileTime{dwHighDateTime=(int)(start>>32),dwLowDateTime=(int)start}}];
+                try
+                {
+                    // Resolve by name on the current WMI object. Cached dynamic
+                    // property dispatch can fail when the next query returns a new object.
+                    dynamic properties=candidate.Properties_;
+                    if((string?)properties.Item("ExecutablePath").Value is not {} path || !Preferences.Same(path,exe) ||
+                        (string?)properties.Item("CommandLine").Value is not {} args || !MatchesCommand(profile,args))continue;
+                    using var proc=Process.GetProcessById((int)properties.Item("ProcessId").Value);
+                    if(proc.SessionId!=self.SessionId || proc.MainModule?.FileName is not {} image ||
+                        !Preferences.Same(image,exe) || proc.HasExited)continue;
+                    long start=proc.StartTime.ToFileTimeUtc();
+                    return [new Instance {Pid=proc.Id,Created=new FileTime{dwHighDateTime=(int)(start>>32),dwLowDateTime=(int)start}}];
+                }
+                catch(Exception ex) when(ScanError(ex))
+                {
+                    // An inaccessible or already exited child must not hide the main process.
+                }
             }
             return [];
         }
+
+        static bool ScanError(Exception ex)=>DesktopProfile.FileError(ex) || ex is InvalidOperationException or
+            System.ComponentModel.Win32Exception or COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException;
 
         internal HashSet<string> Scan(IEnumerable<DesktopProfile> profiles,string? executable)
         {
@@ -136,8 +149,7 @@ internal static class DesktopExit
                     next[profile]=owners;
                     active.Add(profile.Config);
                 }
-                catch(Exception ex) when(DesktopProfile.FileError(ex) || ex is InvalidOperationException or System.ComponentModel.Win32Exception
-                    or COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+                catch(Exception ex) when(ScanError(ex))
                 {
                     // Missing or inaccessible ownership is never evidence of a running account.
                 }

@@ -89,9 +89,21 @@ internal static class Program
                 var profiles=Preferences.Load(Preferences.Root).Profiles;
                 var mapped=DesktopProfile.Find(profiles,requireCards:false);
                 Console.WriteLine($"Matched {mapped.Count}, locked {mapped.Count(d=>d.Open)}");
-                var live=new DesktopExit.Activity().Scan(mapped,null);
+                var detector=new DesktopExit.Activity();
+                var live=detector.Scan(mapped,null);
                 var active=profiles.Select((p,i)=>live.Contains(p.Directory) ? i+1 : 0).Where(i=>i>0);
                 Console.WriteLine($"Registered {profiles.Count}, Desktop open {live.Count}, rows {string.Join(',',active)}");
+                if(mapped.Count(d=>d.Open)!=live.Count)return 2;
+                // A switch clears the PID cache. Repeat the Windows lookup on
+                // worker threads while keeping the user's real Desktop open.
+                for(int i=0;i<3;i++)
+                {
+                    detector.Scan([],null);
+                    var next=Task.Run(()=>detector.Scan(DesktopProfile.Find(profiles,requireCards:false),null))
+                        .GetAwaiter().GetResult();
+                    Console.WriteLine($"Fresh Desktop scan {i+1}: {next.Count} active");
+                    if(!live.SetEquals(next))return 3;
+                }
                 return 0;
             }
             Evaluate();
