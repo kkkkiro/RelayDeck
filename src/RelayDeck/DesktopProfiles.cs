@@ -52,7 +52,7 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
     public bool Ordinary()=>Plain(Data) && Plain(Path.Combine(Data,"claude-code-sessions")) &&
         Plain(Path.GetDirectoryName(Cards)!) && Plain(Cards);
 
-    public static List<DesktopProfile> Find(IEnumerable<Profile> profiles,string? home=null,string? others=null)
+    public static List<DesktopProfile> Find(IEnumerable<Profile> profiles,string? home=null,string? others=null,bool requireCards=true)
     {
         home??=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Claude");
         others??=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"ClaudeProfiles");
@@ -72,7 +72,7 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
             var matches=locations[id].ToArray();
             if(matches.Length!=1)continue; // Never guess using a label, account order or email prefix.
             var d=new DesktopProfile(profile.Directory,matches[0],matches[0]==home,id.Item1,id.Item2);
-            try { if(d.Ordinary())result.Add(d); }
+            try { if(requireCards ? d.Ordinary() : Plain(d.Data))result.Add(d); }
             catch(Exception ex) when(FileError(ex)) { }
         }
         return result;

@@ -140,6 +140,15 @@ internal static class DesktopChecks
         var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
         var targets=Setup(root,profiles);
         var a=targets[0];var b=targets[1];var c=targets[2];
+        const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
+        var second=main+" \"--user-data-dir="+b.Data+"\"";
+        check(DesktopExit.Activity.MatchesCommand(a,main) && !DesktopExit.Activity.MatchesCommand(b,main) &&
+            DesktopExit.Activity.MatchesCommand(b,second) && !DesktopExit.Activity.MatchesCommand(a,second),
+            "distinguish the default Desktop from an explicit account directory with spaces");
+        check(!DesktopExit.Activity.MatchesCommand(b,second+" --type=renderer") &&
+            !DesktopExit.Activity.MatchesCommand(a,main+" --type=utility") &&
+            !DesktopExit.Activity.MatchesCommand(b,second+" --user-data-dir=C:\\other") &&
+            !DesktopExit.Activity.MatchesCommand(a,""),"never count a child, ambiguous command or unreadable app as a Desktop");
         check(targets.Count==3 && a.Default && !b.Default && b.Matches("b@example.org") && !b.Matches("A@example.org"),
             "match the Desktop account and organization, never guess based on labels");
         check(!a.LaunchOptions("desktop.exe").ArgumentList.Any() &&

@@ -52,7 +52,11 @@ public partial class MainWindow : Window
         Sessions();
         UpdateLabels(Now);
         if (preview) return;
-        Loaded+=async (_,_)=>{clock.Start();CheckSessions();sessionClock.Start();await Connect();};
+        Loaded+=async (_,_)=>{
+            clock.Start();CheckSessions();sessionClock.Start();
+            if(testRoot==null)_=CheckRelease(false);
+            await Connect();
+        };
         sessionClock.Tick+=(_,_)=>CheckSessions();
         Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
         clock.Tick+=async (_,_)=>{
@@ -85,22 +89,29 @@ public partial class MainWindow : Window
             else if(r.Resume)await LaunchTerminal(r);
             else await OpenDesktop(r);
         };
-        r.More.Click+=(_,_)=>Menu(r);
+        r.More.Click+=(_,_)=>AccountMenu(r).IsOpen=true;
         r.Paint(Now,settings.ShowRemainingTime);
         accounts.Add(r);
         Rows.Children.Add(r);
     }
-    void Menu(AccountRow r)
+    internal ContextMenu AccountMenu(AccountRow r)
     {
         var m=new ContextMenu { PlacementTarget=r.More, Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,
             FontSize=14, MinWidth=175 };
-        void Item(string title, Action act, bool enabled=true)
+        void Item(string title, Action act, bool enabled=true,string? hint=null)
         {
-            var opt=new MenuItem{Header=title,IsEnabled=enabled,Padding=new Thickness(6,6,12,6)};
+            var opt=new MenuItem{Header=title,IsEnabled=enabled,Padding=new Thickness(6,6,12,6),ToolTip=hint};
+            ToolTipService.SetShowOnDisabled(opt,true);
             opt.Click+=(_,_)=>act();
             m.Items.Add(opt);
         }
         bool ready=!r.Busy && !r.SigningIn && !r.Launching && !switchingDesktop;
+        Item("기존 창 유지하고 열기",async ()=>await OpenDesktop(r,keepOpen:true),
+            ready && !opening && r.Who!=null && !r.DesktopRunning,
+            r.DesktopRunning ? "이 계정의 Claude Desktop이 이미 열려 있습니다." :
+            settings.Share ? "저장된 Code 세션을 이 계정에 반영하고 엽니다. 같은 대화를 두 창에서 동시에 진행하지 마세요." :
+            "세션 공유가 꺼져 있어 동기화 없이 이 계정을 엽니다.");
+        m.Items.Add(new Separator());
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
         bool canLogin=ready && cli!=null && !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory);
         Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),canLogin);
@@ -118,7 +129,7 @@ public partial class MainWindow : Window
             Save();
             Sessions();
         },ready);
-        m.IsOpen=true;
+        return m;
     }
 
     internal void RenameAccount(AccountRow row)
@@ -358,8 +369,10 @@ public partial class MainWindow : Window
     {
         Headings.Margin=new Thickness(0,0,Scroller.ComputedVerticalScrollBarVisibility==Visibility.Visible ? SystemParameters.VerticalScrollBarWidth : 0,0);
     }
-    internal void Preview(Readout[] readouts, DateTimeOffset t)
+    internal void Preview(Readout[] readouts, DateTimeOffset t,string? desktop=null)
     {
+        if(desktop!=null)openDesktops.Add(desktop);
+        UpdateActivity();
         cli=new Claude("claude.exe");
         last=t;
         for(int i=0;i<readouts.Length;i++) {accounts[i].Update(readouts[i],t);accounts[i].Paint(t,settings.ShowRemainingTime);}

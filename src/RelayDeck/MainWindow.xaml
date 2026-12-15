@@ -188,6 +188,8 @@
     <DockPanel Grid.Row="5" Margin="34,0" LastChildFill="False">
       <Ellipse x:Name="CliDot" Width="7" Height="7" Margin="0,1,8,0" Fill="#087460"/>
       <TextBlock x:Name="CliLabel" Style="{StaticResource Sub}" Text="Claude Code 확인 중"/>
+      <Button x:Name="AppUpdate" Click="AppUpdateClick" Content="업데이트 확인" Margin="16,0,0,0"
+              Padding="10,0" Height="28" FontSize="12" Foreground="#36518B" AutomationProperties.LiveSetting="Polite"/>
       <TextBlock x:Name="ClockLabel" DockPanel.Dock="Right" Style="{StaticResource Sub}" />
       <TextBlock x:Name="IntervalLabel" DockPanel.Dock="Right" Style="{StaticResource Sub}" Margin="0,0,18,0"/>
     </DockPanel>

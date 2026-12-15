@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -34,15 +34,14 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
-        if(mode is "desktop" or "desktop-switch")return DesktopTest(app,opts,root,report,mode=="desktop-switch");
+        if(mode is "desktop" or "desktop-switch" or "desktop-keep")return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
             bool opened=false,cancelled=false,closing=false;
             var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
             var marker=Path.Combine(root,"B","sessions",Environment.ProcessId+".json");
-            bool Highlighted(int index)=>rows[index].Activity.Total==1 && window.RunningLabel.Text.Contains(rows[index].Profile.Label) &&
-                rows.Count(r=>r.Activity.Total>0)==1;
+            bool NoDesktop()=>rows.All(r=>!r.DesktopRunning) && window.RunningLabel.Text=="";
             try
             {
                 for(int i=0;i<300;i++)
@@ -52,7 +51,7 @@ internal static class RelaySmoke
                     if(text!=last){File.AppendAllText(report,text+"\n");last=text;}
                     if(!opened && rows.All(r=>r.Who!=null && !r.Busy))
                     {
-                        if(rows.Any(r=>r.Activity.Total!=0))throw new Exception("background query shown as a coding session");
+                        if(!NoDesktop())throw new Exception("background query shown as a Desktop");
                         opened=true;
                         if(mode=="external")
                         {
@@ -65,27 +64,27 @@ internal static class RelaySmoke
                     }
                     if(mode is "independent" or "external")
                     {
-                        if(!closing && mode=="external" && Highlighted(1))
+                        if(!closing && mode=="external" && i>=24)
                         {
-                            if(rows[1].Activity.Desktop!=1 || !rows[1].Run.IsEnabled || rows[1].OwnsSession)
-                                throw new Exception("external launch locked a shared session");
+                            if(!NoDesktop() || !rows[1].Run.IsEnabled || rows[1].OwnsSession)
+                                throw new Exception("a session marker without a Desktop owner was highlighted");
                             File.Delete(marker);
                             closing=true;
                         }
                         if(!closing && mode=="independent" && File.Exists(Path.Combine(root,"ready")))
                         {
-                            if(!Highlighted(0) || !rows[0].Run.IsEnabled || rows[0].OwnsSession ||
+                            if(!NoDesktop() || !rows[0].Run.IsEnabled || rows[0].OwnsSession ||
                                 Preferences.Load(root).Independent.Single().Running()!=true)
                                 throw new Exception("independent session not tracked");
                             File.WriteAllText(Path.Combine(root,"finished"),"");
                             closing=true;
                         }
-                        if(closing && rows.All(r=>r.Activity.Total==0) && window.RunningLabel.Text=="")
+                        if(closing && NoDesktop() && opts.Independent.Count==0)
                         {
                             if(opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
                                 (mode=="independent" && Preferences.Load(root).Independent.Count!=0))
                                 throw new Exception("stale process or unexpected shared session");
-                            File.AppendAllText(report,"Running indicator appeared and cleared\nPASS\n");
+                            File.AppendAllText(report,"No false Desktop indicator, terminal tracking cleared\nPASS\n");
                             app.Shutdown(0);return;
                         }
                         continue;
@@ -102,8 +101,8 @@ internal static class RelaySmoke
                         var expected=opts.Profiles[mode=="reset" ? 2 : 1];
                         if(opts.Current()?.RunningProfile!=expected.Directory)throw new Exception("wrong target");
                         int index=opts.Profiles.IndexOf(expected);
-                        if(!Highlighted(index) || !rows[index].OwnsSession || rows[0].OwnsSession)
-                            throw new Exception("highlight did not move to the new account");
+                        if(!NoDesktop() || !rows[index].OwnsSession || rows[0].OwnsSession)
+                            throw new Exception("terminal switch affected the Desktop indicator or lost its owner");
                         File.AppendAllText(report,"PASS\n");
                         app.Shutdown(0);return;
                     }
@@ -116,7 +115,7 @@ internal static class RelaySmoke
                     {
                         await Task.Delay(600);
                         if(window.CancelRelay.Visibility==Visibility.Visible || opts.Current()?.Running()!=true ||
-                            !Highlighted(0) || !rows[0].OwnsSession)
+                            !NoDesktop() || !rows[0].OwnsSession)
                             throw new Exception("source not intact");
                         File.WriteAllText(Path.Combine(root,"finished"),"");
                         File.AppendAllText(report,"PASS\n");
@@ -130,7 +129,7 @@ internal static class RelaySmoke
         return app.Run(window);
     }
 
-    static int DesktopTest(Application app,Preferences opts,string root,string report,bool switching)
+    static int DesktopTest(Application app,Preferences opts,string root,string report,string mode)
     {
         opts.Folder="";
         var targets=DesktopChecks.Setup(root,opts.Profiles);
@@ -152,17 +151,51 @@ internal static class RelaySmoke
             {
                 var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
                 await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled);
-                if(switching)
+                if(mode is "desktop-switch" or "desktop-keep")
                 {
                     Process Open(int index)=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!){
                         UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--mock-desktop",targets[index].Data,targets[index].Cards}
                     })!;
                     using var first=Open(0);
+                    if(mode=="desktop-keep")
+                    {
+                        try
+                        {
+                            await Wait(()=>targets[0].Open && rows[0].DesktopRunning && window.Sharing.IsEnabled);
+                            var saved="local_"+Guid.NewGuid();
+                            var transcript=Guid.NewGuid();
+                            File.WriteAllText(Path.Combine(targets[0].Cards,saved+".json"),JsonSerializer.Serialize(
+                                new{sessionId=saved,cliSessionId=transcript,cwd=root}));
+                            var earlier="local_"+Guid.NewGuid();
+                            File.WriteAllText(Path.Combine(targets[1].Cards,earlier+".json"),JsonSerializer.Serialize(
+                                new{sessionId=earlier,cliSessionId=Guid.NewGuid(),cwd=root}));
+                            var item=window.AccountMenu(rows[1]).Items.OfType<MenuItem>()
+                                .Single(x=>x.Header?.ToString()=="기존 창 유지하고 열기");
+                            if(!item.IsEnabled)throw new Exception("keep-open action disabled for B");
+                            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                            await Wait(()=>targets[1].Open && rows[1].DesktopRunning && !rows[1].Launching);
+                            if(first.HasExited || !targets[0].Open || !rows[0].DesktopRunning || rows[2].DesktopRunning ||
+                                File.Exists(Path.Combine(targets[0].Cards,earlier+".json")) ||
+                                !File.ReadAllText(Path.Combine(targets[1].Cards,saved+".json")).Contains(transcript.ToString()))
+                                throw new Exception("A must stay open and unchanged, B must have the same saved transcript");
+                            File.WriteAllText(report,"A stayed open, B received the saved session before launch, both Desktop owners highlighted\nPASS\n");
+                        }
+                        finally {File.WriteAllText(Path.Combine(root,"finish-keep"),"");}
+                        app.Shutdown(0);return;
+                    }
                     using var other=Open(2);
                     await Wait(()=>targets[0].Open && targets[2].Open);
+                    // A child of Desktop can write to a different account's default session directory.
+                    var marker=Directory.CreateDirectory(Path.Combine(opts.Profiles[1].Directory,"sessions"));
+                    File.WriteAllText(Path.Combine(marker.FullName,first.Id+".json"),JsonSerializer.Serialize(new{
+                        pid=first.Id,procStart=first.StartTime.ToFileTimeUtc().ToString(),kind="interactive",entrypoint="sdk-cli"}));
+                    await Wait(()=>window.RunningLabel.Text.Length>0);
+                    if(window.RunningLabel.Text!="● 실행 중   A, C" || !rows[0].DesktopRunning || rows[1].DesktopRunning || !rows[2].DesktopRunning)
+                        throw new Exception("Only the two Desktop owners should be highlighted, got: "+window.RunningLabel.Text);
                     var (file,_,child)=DesktopChecks.Rewind(targets,root);
                     rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Wait(()=>File.Exists(Path.Combine(root,"ordered")));
+                    await Wait(()=>window.RunningLabel.Text=="");
                     if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==3 &&
                         File.ReadAllText(Path.Combine(d.Cards,file)).Contains(child.ToString())))
                         throw new Exception("target opened before both exits and final sync");
@@ -342,7 +375,17 @@ internal static class RelaySmoke
                         (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
                 }
-                File.WriteAllText(report,"PASS\n");app.Shutdown(0);
+                var update=new AppRelease("1.7.0-desktop.15","업데이트 안내 테스트",123,500,"");
+                bool details=false;
+                window.Dispatcher.BeginInvoke(new Action(()=>{
+                    var dialog=app.Windows.OfType<Dialog>().Single();
+                    dialog.Opacity=0;
+                    var labels=Find<TextBlock>(dialog).Select(t=>t.Text).ToList();
+                    details=labels.Any(t=>t.Contains(update.Version)) && labels.Contains(update.Notes);
+                    dialog.DialogResult=false;
+                }),System.Windows.Threading.DispatcherPriority.Loaded);
+                if(Dialog.OfferUpdate(window,update) || !details)throw new Exception("missing release notes or cancel failed");
+                File.WriteAllText(report,"Update version, notes and cancel verified\nPASS\n");app.Shutdown(0);
             }
             catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
         };
@@ -369,6 +412,16 @@ internal static class RelaySmoke
             var reset=DateTimeOffset.UtcNow.AddMinutes(name=="C" ? 15 : 120);
             Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
+            return 0;
+        }
+        if(mode=="desktop-keep")
+        {
+            string target=Path.Combine(root,"DesktopProfiles","account2");
+            if(args is ["--mock-desktop",var source,_])target=source;
+            else if(args.Length!=1 || args[0]!="--user-data-dir="+target ||
+                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=2)return 10;
+            using var owner=File.Open(Path.Combine(target,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None);
+            for(int i=0;i<350 && !File.Exists(Path.Combine(root,"finish-keep"));i++)Thread.Sleep(100);
             return 0;
         }
         if(mode=="desktop-switch")

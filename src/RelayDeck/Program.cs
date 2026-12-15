@@ -8,6 +8,11 @@ internal static class Program
     public static void Main(string[] args)
     {
         if(BrowserLogin.ForwardIfRequested(args))return;
+        if(args is ["--install-update",var key,var pid] && Guid.TryParseExact(key,"N",out var updateId) && int.TryParse(pid,out var parent))
+        {
+            AppInstaller.Install(updateId,parent);
+            return;
+        }
         if(args is ["--relay-event",var channel])
         {
             RelaySignal.Forward(channel,Console.OpenStandardInput()).GetAwaiter().GetResult();
@@ -21,11 +26,14 @@ internal static class Program
         {
             var app=new Application();
             var window=new MainWindow();
+            if(args is ["--updated",var nonce] && Guid.TryParseExact(nonce,"N",out var id))
+                _=Task.Run(()=>AppInstaller.Cleanup(id));
             initialized=true;
             app.Run(window);
         }
         catch(Exception e)
         {
+            Environment.ExitCode=1;
             string message=initialized ? "대시보드 실행 중 오류가 발생했습니다. 앱을 다시 열어 주세요." :
                 "대시보드를 열 수 없습니다. 기존 설정과 접근 권한을 확인하세요.\n"+Preferences.Root;
             MessageBox.Show(message+"\n"+e.GetType().Name,"RelayDeck",MessageBoxButton.OK,MessageBoxImage.Error);

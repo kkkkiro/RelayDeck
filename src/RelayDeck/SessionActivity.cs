@@ -3,12 +3,12 @@ using System.Text.Json;
 
 namespace RelayDeck;
 
-internal readonly record struct SessionActivity(int Total, int Desktop)
+internal static class SessionActivity
 {
-    internal readonly record struct Detected(int Pid, string RunningProfile, bool Desktop,bool Working=false);
+    internal readonly record struct Detected(bool Desktop,bool Working);
 
-    // External sessions are for display only. Never attach, resume or send input to these processes.
-    public static List<Detected> Discover(IEnumerable<Profile> profiles,List<DesktopProfile>? desktops=null)
+    // Markers help warn before shutdown. Their directory does not identify a Desktop account.
+    public static List<Detected> Discover(IEnumerable<Profile> profiles)
     {
         List<Detected> found=[];
         foreach(var profile in profiles)
@@ -20,7 +20,7 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
                 foreach(var file in dir.EnumerateFiles("*.json"))
                 {
                     if(!int.TryParse(Path.GetFileNameWithoutExtension(file.Name),out int pid) || pid<=0)continue;
-                    if(ReadMarker(file,pid,profile.Directory,desktops) is {} session)found.Add(session);
+                    if(ReadMarker(file,pid) is {} session)found.Add(session);
                 }
             }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException) { }
@@ -28,7 +28,7 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
         return found;
     }
 
-    static Detected? ReadMarker(FileInfo file,int pid,string directory,List<DesktopProfile>? desktops)
+    static Detected? ReadMarker(FileInfo file,int pid)
     {
         try
         {
@@ -43,32 +43,9 @@ internal readonly record struct SessionActivity(int Total, int Desktop)
             using var process=Process.GetProcessById(pid);
             if(process.HasExited || process.StartTime.ToFileTimeUtc()!=start)return null;
             bool desktop=item.Str("entrypoint")=="claude-desktop";
-            if(desktop && desktops is {Count:>0} && process.MainModule?.FileName is {} path)
-            {
-                var owner=desktops.FirstOrDefault(d=>path.StartsWith(Path.Combine(d.Data,"claude-code")+Path.DirectorySeparatorChar,
-                    StringComparison.OrdinalIgnoreCase));
-                if(owner!=null)directory=owner.Config;
-            }
-            return new(pid,directory,desktop,item.Str("status") is "busy" or "working" or "running" or "waiting");
+            return new(desktop,item.Str("status") is "busy" or "working" or "running" or "waiting");
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
-    }
-
-    public static Dictionary<string,SessionActivity> Count(Preferences settings,IEnumerable<Detected> discovered)
-    {
-        var counts=new Dictionary<string,SessionActivity>(StringComparer.OrdinalIgnoreCase);
-        HashSet<int> seen=[];
-        void Add(int pid,string directory,bool desktop)
-        {
-            if(string.IsNullOrEmpty(directory) || !seen.Add(pid))return;
-            var old=counts.GetValueOrDefault(directory);
-            counts[directory]=new(old.Total+1,old.Desktop+(desktop?1:0));
-        }
-        // A resumed conversation can be running under a different profile from its original owner.
-        foreach(var terminal in settings.Independent.Concat(settings.Conversations))
-            if(terminal.Running())Add(terminal.Pid,terminal.RunningProfile,false);
-        foreach(var external in discovered)Add(external.Pid,external.RunningProfile,external.Desktop);
-        return counts;
     }
 }

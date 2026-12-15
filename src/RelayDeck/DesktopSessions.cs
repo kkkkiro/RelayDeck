@@ -81,9 +81,11 @@ internal sealed class DesktopSessions(string storageRoot)
         return Current(source);
     }
 
-    public Result Sync(IEnumerable<DesktopProfile> accounts,bool apply=true,CancellationToken token=default)
+    public Result Sync(IEnumerable<DesktopProfile> accounts,bool apply=true,CancellationToken token=default,
+        DesktopProfile? destination=null)
     {
         var targets=accounts.DistinctBy(a=>a.Data,StringComparer.OrdinalIgnoreCase).ToList();
+        if(destination!=null && !targets.Contains(destination))throw new InvalidDataException();
         if(targets.Count==0)return default;
         var groups=new Dictionary<string,Dictionary<DesktopProfile,Card>>(StringComparer.OrdinalIgnoreCase);
         var excluded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -132,6 +134,8 @@ internal sealed class DesktopSessions(string storageRoot)
             bool complete=true;
             foreach(var target in targets)
             {
+                // Read all sources and deletion markers, but only publish and verify the requested destination.
+                if(destination!=null && target!=destination)continue;
                 rows.TryGetValue(target,out var old);
                 if(old!=null && (old.Activity,old.Turns,old.TitleAt)==(newest.Activity,newest.Turns,newest.TitleAt))continue;
                 try

@@ -16,13 +16,17 @@ Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 
 
 Chrome에 이미 Claude가 로그인되어 있으면 계정 선택을 건너뛸 수 있습니다. 기존 로그인을 유지한 채 다른 계정을 추가하려면 **시크릿 창**을 선택하세요. 이미 등록한 행에서는 **••• → 시크릿 창에서 로그인**을 사용하세요. 시크릿 창은 이번 로그인에만 적용됩니다. [계정 추가 화면과 사용법](docs/guide.md#시작하기)
 
-Claude Code가 열려 있는 계정은 상단에 이름이 표시되고 표에서 **● 실행 중**으로 강조됩니다. 여러 세션을 열면 개수도 보여 줍니다. [실행 중인 계정 확인](docs/guide.md#실행-중인-계정-확인)
+Claude Desktop을 연 계정만 상단과 표에 **● 실행 중**으로 표시합니다. 하위 프로세스와 터미널은 제외합니다. [실행 중인 계정 확인](docs/guide.md#실행-중인-계정-확인)
+
+시작할 때 새 버전을 자동 확인합니다. 하단 **새 버전 업데이트**를 누르면 변경 내용을 확인하고 설치할 수 있습니다. 비공개 저장소에 접근 가능한 GitHub CLI 로그인이 필요합니다. [업데이트 방법](docs/guide.md#relaydeck-업데이트)
 
 기본 화면에는 `4일 3시간 남음`, `3시간 20분 남음`처럼 표시됩니다. 정확한 초기화 시각은 막대에 마우스를 올리면 볼 수 있습니다. **설정 → 한도 초기화 표시**에서 **날짜와 시각**을 선택하면 표에 직접 표시됩니다.
 
 한도는 기본 5분 간격으로 조회합니다. **F5**로 바로 확인할 수도 있습니다. **정보 없음**은 Claude Code가 해당 항목을 제공하지 않았다는 뜻입니다.
 
 ## 계정을 바꿔 같은 대화 이어가기
+
+기존 창을 유지하려면 **세션 공유**를 켜고 열려는 계정에서 **••• → 기존 창 유지하고 열기**를 선택하세요. 저장된 Code 세션을 반영한 뒤 새 계정 창이 열립니다. 기존 계정에서 응답이 끝난 뒤 새 창에서 같은 대화를 선택하세요. 두 창에서 같은 대화를 동시에 진행하지 마세요.
 
 **세션 공유**를 켜면 등록한 계정과 조직에 맞는 Desktop 프로필의 Code 탭을 15초 간격과 앱 실행 직전에 동기화합니다. 열린 프로필에 반영할 변경은 해당 앱이 완전히 종료되면 적용합니다. 일반 채팅, Cowork, 로그인과 권한은 동기화하지 않습니다. [사용법](docs/guide.md#같은-세션을-다른-계정에서-이어가기)
 
@@ -50,7 +54,7 @@ Windows x64와 .NET 10 SDK가 설치된 환경에서 저장소 루트의 PowerSh
 
 기본 검사는 가상 계정과 테스트 대화로 실행합니다. 성공하면 `release\RelayDeck.exe`가 생성됩니다. 화면 검사용 예시 이미지는 `artifacts\render\`에 저장됩니다.
 
-Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke switch`를 실행합니다. 마지막 인수는 `independent`(개별 실행), `external`(외부 세션), `settings`, `rename`(계정 이름 변경), `switch`(잔여율 우선), `reset`(초기화 우선), `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
+Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke desktop-keep`을 실행합니다. 마지막 인수는 `desktop-keep`(기존 창 유지), `desktop-switch`(기존 창 종료 후 전환), `desktop`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
 
 | 경로 | 내용 |
 | --- | --- |

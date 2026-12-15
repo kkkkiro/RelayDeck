@@ -58,7 +58,7 @@ internal sealed class AccountRow : Border
     public bool Launching { get; set; }
     public bool SessionBusy { get; set; }
     public bool OwnsSession { get; set; }
-    public SessionActivity Activity { get; set; }
+    public bool DesktopRunning { get; set; }
     public bool Resume { get; set; }
     public bool NoCli { get; set; }
     public bool Duplicate { get; set; }
@@ -109,7 +109,7 @@ internal sealed class AccountRow : Border
 
     void Highlight()
     {
-        bool running=Activity.Total>0;
+        bool running=DesktopRunning;
         indicator.Visibility=running ? Visibility.Visible : Visibility.Collapsed;
         Background=running ? Ui.Brush(IsMouseOver ? "#E3F7F0" : "#EFFBF6") :
             IsMouseOver ? Ui.Brush("#F9FBFF") : Brushes.Transparent;
@@ -170,14 +170,11 @@ internal sealed class AccountRow : Border
         status.ToolTip = Error ?? state;
         if (Error != null && Checked == null) { status.TextWrapping = TextWrapping.Wrap; status.MaxHeight = 38; }
         var footer=new DockPanel {Margin=new Thickness(0,4,0,0)};
-        if(Activity.Total>0)
+        if(DesktopRunning)
         {
-            var label=Activity.Total==1 ? "● 실행 중" : $"● 실행 중 {Activity.Total}개";
-            var badge=Ui.Tag(label,"#07644E","#C9F2E4");
+            var badge=Ui.Tag("● 실행 중","#07644E","#C9F2E4");
             badge.Margin=new Thickness(0,0,8,0);
-            string hint=$"{Profile.Label} · Claude Code 세션 {Activity.Total}개 실행 중";
-            if(Activity.Desktop>0)hint+=$"\nClaude Desktop에서 연 세션 {Activity.Desktop}개 포함";
-            if(OwnsSession)hint+="\n현재 선택한 공유 대화를 이 계정에서 실행하고 있습니다.";
+            string hint=$"{Profile.Label} · Claude Desktop 실행 중";
             badge.ToolTip=hint;
             AutomationProperties.SetName(badge,hint);
             footer.Children.Add(badge);
@@ -207,7 +204,7 @@ internal sealed class AccountRow : Border
             launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
                 Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
         string action=SigningIn ? "인증 중" : login ? "로그인" : Launching ? "준비 중" :
-            OwnsSession ? "실행 중" : Resume ? "이어서" : Activity.Total>0 ? "새 창" : "실행";
+            OwnsSession ? "터미널" : Resume ? "이어서" : DesktopRunning ? "새 창" : "실행";
         launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." :

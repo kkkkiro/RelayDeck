@@ -75,14 +75,25 @@ internal static class Program
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
             if(args is ["desktop-audit"])return DesktopChecks.Audit();
             if(args is ["desktop-sessions-audit"])return DesktopChecks.AuditSessions();
+            if(args is ["release-audit"])
+            {
+                var release=AppRelease.Latest("0.0.0",CancellationToken.None).GetAwaiter().GetResult()!;
+                var verified=release.Download(CancellationToken.None).GetAwaiter().GetResult();
+                Console.WriteLine($"Verified GitHub release {release.Version}, {verified.Length} bytes");
+                return 0;
+            }
             if (args is ["activity"])
             {
                 var profiles=Preferences.Load(Preferences.Root).Profiles;
-                var live=SessionActivity.Discover(profiles);
-                Console.WriteLine($"Registered {profiles.Count}, running {live.Select(s=>s.RunningProfile).Distinct().Count()}, interactive {live.Count}, desktop {live.Count(s=>s.Desktop)}");
+                var mapped=DesktopProfile.Find(profiles,requireCards:false);
+                Console.WriteLine($"Matched {mapped.Count}, locked {mapped.Count(d=>d.Open)}");
+                var live=new DesktopExit.Activity().Scan(mapped,null);
+                var active=profiles.Select((p,i)=>live.Contains(p.Directory) ? i+1 : 0).Where(i=>i>0);
+                Console.WriteLine($"Registered {profiles.Count}, Desktop open {live.Count}, rows {string.Join(',',active)}");
                 return 0;
             }
             Evaluate();
+            UpdateChecks.Run(Assert);
             ActivityChecks();
             DesktopChecks.Run(Assert);
             LoginChecks();
@@ -390,7 +401,7 @@ internal static class Program
         var file=Path.Combine(folder,proc.Id+".json");
         var birth=proc.StartTime.ToFileTimeUtc();
         void Marker(string kind,long start,int pid)=>File.WriteAllText(file,System.Text.Json.JsonSerializer.Serialize(
-            new {pid,kind,procStart=start.ToString(),entrypoint="claude-desktop"}));
+            new {pid,kind,procStart=start.ToString(),entrypoint="claude-desktop",status="working"}));
         File.WriteAllText(file,"{");
         Assert(SessionActivity.Discover([a,b]).Count==0,"skip incomplete and missing session metadata");
         Marker("sdk",birth,proc.Id);
@@ -401,30 +412,25 @@ internal static class Program
         Assert(SessionActivity.Discover([a]).Count==0,"marker file and process id must match");
         Marker("interactive",birth,proc.Id);
         var found=SessionActivity.Discover([a,b]);
-        Assert(found.Count==1 && found.Single().Desktop && found.Single().RunningProfile==a.Directory,
-            "recognize a live desktop session in the correct profile");
+        Assert(found.Count==1 && found.Single().Desktop && found.Single().Working,
+            "retain the Desktop work warning before shutdown");
         var s=new Conversation {Origin=b.Directory,Folder=root};
         s.Track(proc,a);
         var options=new Preferences {Profiles=[a,b],Conversations=[s]};
-        var counts=SessionActivity.Count(options,found);
-        Assert(counts.Count==1 && counts[a.Directory].Total==1,"count the shared process once under the running profile");
-        var second=new SessionActivity.Detected(proc.Id+1,a.Directory.ToLowerInvariant(),true);
-        var third=new SessionActivity.Detected(proc.Id+2,b.Directory,false);
-        counts=SessionActivity.Count(options,[..found,second,third]);
-        Assert(counts.Count==2 && counts[a.Directory]==new SessionActivity(2,1) && counts[b.Directory].Total==1,
-            "group parallel shared and external sessions per profile regardless of path casing");
+        Assert(s.Running() && s.RunningProfile==a.Directory,"track the shared terminal separately");
+        var apps=new DesktopExit.Activity();
+        Assert(apps.Scan([],null).Count==0,"a marker and tracked terminal cannot assert Desktop ownership");
         s.Track(proc,b);
-        counts=SessionActivity.Count(options,found);
-        Assert(counts.Count==1 && counts[b.Directory].Total==1,"tracked transfer takes precedence over old metadata");
+        Assert(s.Running() && s.RunningProfile==b.Directory,"terminal transfer takes precedence over old metadata");
         s.StartUtc++;
-        Assert(SessionActivity.Count(options,[]).Count==0,"expired tracked session is inactive");
+        Assert(!s.Running(),"expired tracked session is inactive");
         var independent=new RunningTerminal();
         independent.Track(proc,a);
         options.Independent.Add(independent);
         options.Share=false;
         options.Save(root);
         var read=Preferences.Load(root);
-        Assert(SessionActivity.Count(read,[])[a.Directory].Total==1 && read.Current()==null && read.Conversations.Count==1,
+        Assert(read.Independent.Single().Running() && read.Current()==null && read.Conversations.Count==1,
             "independent terminal survives dashboard restart without becoming a shared conversation");
         File.Delete(file);
         Assert(SessionActivity.Discover([a]).Count==0,"external session disappears when marker is removed");
@@ -447,40 +453,40 @@ internal static class Program
         {
             var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
             for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
-            if(file is "preview" or "calendar")
+            if(file is "preview" or "calendar" or "terminal")
             {
                 settings.AutoSwitch=file=="preview";
                 settings.PreferSoonestReset=file=="preview";
                 foreach(var p in settings.Profiles.Take(3))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
                 var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
                     Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
-                if(file=="preview")
+                if(file=="terminal")
                 {
                     using var proc=System.Diagnostics.Process.GetCurrentProcess();
-                    s.Track(proc,settings.Profiles[2]);
+                    s.Track(proc,settings.Profiles[0]);
                 }
                 settings.Conversations.Add(s);
-                settings.Selected[settings.Folder]=s.Id;
+                if(file!="preview")settings.Selected[settings.Folder]=s.Id;
             }
             var win=new MainWindow(settings,true);
-            win.Preview(rows[..number],t);
-            if(file=="preview")
+            win.Preview(rows[..number],t,file is "preview" or "terminal" ? settings.Profiles[2].Directory : null);
+            if(file=="terminal")
             {
                 var owner=(AccountRow)win.Rows.Children[2];
                 var origin=(AccountRow)win.Rows.Children[0];
-                Assert(owner.Activity.Total==1 && Labels(owner).Contains("● 실행 중") && !owner.Run.IsEnabled &&
-                    win.RunningLabel.Text.Contains(owner.Profile.Label),"selected session owner highlighted in table and header");
-                Assert(origin.Activity.Total==0 && !Labels(origin).Contains("● 실행 중") && !origin.Run.IsEnabled &&
-                    !Labels(origin).Contains("사용 중"),"inactive origin is not shown as running while session is locked");
+                Assert(owner.DesktopRunning && Labels(owner).Contains("● 실행 중") && !owner.Run.IsEnabled &&
+                    win.RunningLabel.Text.Contains(owner.Profile.Label),"Desktop owner highlighted in table and header");
+                Assert(!origin.DesktopRunning && origin.OwnsSession && !Labels(origin).Contains("● 실행 중") && !origin.Run.IsEnabled &&
+                    !win.RunningLabel.Text.Contains(origin.Profile.Label),"active terminal stays locked without a Desktop badge");
             }
-            if(file=="calendar")Assert(win.RunningLabel.Text=="" && win.Rows.Children.Cast<AccountRow>().All(r=>r.Activity.Total==0),
+            if(file=="calendar")Assert(win.RunningLabel.Text=="" && win.Rows.Children.Cast<AccountRow>().All(r=>!r.DesktopRunning),
                 "selecting a previous session does not imply it is running");
             if(file=="narrow")
             {
                 var item=(AccountRow)win.Rows.Children[1];
-                item.Activity=new(4,4);
+                item.DesktopRunning=true;
                 item.Paint(t,true);
-                Assert(Labels(item).Contains("● 실행 중 4개") && item.Run.IsEnabled,"multiple open sessions retain the launch action");
+                Assert(Labels(item).Contains("● 실행 중") && item.Run.IsEnabled,"open Desktop retains the launch action");
             }
             var content=(Grid)win.Content;
             content.Background=win.Background;
@@ -496,6 +502,7 @@ internal static class Program
             Assert(stream.Length>4000,file+" off-screen UI");
         }
         Draw("preview",4,1120,872);
+        Draw("terminal",4,1120,872);
         Draw("calendar",4,1120,830);
         Draw("narrow",5,906,958);
         Draw("empty",0,1000,472);

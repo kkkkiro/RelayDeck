@@ -96,23 +96,23 @@ public partial class MainWindow
     bool binding;
     bool opening;
     bool scanning;
-    List<SessionActivity.Detected> discovered=[];
+    readonly DesktopExit.Activity desktopActivity=new();
+    HashSet<string> openDesktops=new(StringComparer.OrdinalIgnoreCase);
 
     bool UpdateActivity()
     {
-        var counts=SessionActivity.Count(settings,discovered);
         var current=settings.Current();
         string? owner=current?.Running()==true ? current.RunningProfile : null;
         bool changed=false;
         List<string> names=[];
         foreach(var row in accounts)
         {
-            var activity=counts.GetValueOrDefault(row.Profile.Directory);
+            bool running=openDesktops.Contains(row.Profile.Directory);
             bool selected=string.Equals(owner,row.Profile.Directory,StringComparison.OrdinalIgnoreCase);
-            if(row.Activity!=activity || row.OwnsSession!=selected)changed=true;
-            row.Activity=activity;
+            if(row.DesktopRunning!=running || row.OwnsSession!=selected)changed=true;
+            row.DesktopRunning=running;
             row.OwnsSession=selected;
-            if(activity.Total>0)names.Add(row.Profile.Label);
+            if(running)names.Add(row.Profile.Label);
         }
         string label=names.Count==0 ? "" : "● 실행 중   "+string.Join(", ",names);
         if(RunningLabel.Text!=label)
@@ -130,13 +130,9 @@ public partial class MainWindow
         try
         {
             var profiles=settings.Profiles.ToArray();
-            // Keep only outside processes in the cache. A transfer must not briefly show its old owner.
-            var tracked=settings.Independent.Concat(settings.Conversations).Where(t=>t.Pid>0).Select(t=>t.Pid).ToHashSet();
-            var desktopProfiles=desktops;
-            var result=await Task.Run(()=>SessionActivity.Discover(profiles,desktopProfiles));
-            if(closed.IsCancellationRequested)return;
-            result.RemoveAll(session=>tracked.Contains(session.Pid));
-            discovered=result;
+            var result=await Task.Run(()=>desktopActivity.Scan(FindDesktops(profiles,requireCards:false),DesktopExecutable));
+            if(closed.IsCancellationRequested || !profiles.SequenceEqual(settings.Profiles))return;
+            openDesktops=result;
             if(UpdateActivity())Repaint();
         }
         finally {scanning=false;}
@@ -170,7 +166,7 @@ public partial class MainWindow
         string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
         SessionHint.Text=current==null && desktopStatus!="" ? desktopStatus :
             !settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
-            running ? label+"사용 중 · 전환하려면 터미널에서 /exit로 종료하세요." :
+            running ? label+"터미널 사용 중 · 전환하려면 /exit로 종료하세요." :
             current==null ? "이 폴더의 대화를 다른 계정에서도 이어갈 수 있습니다." :
             label+"대화가 선택한 계정에 전달됩니다.";
         SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");

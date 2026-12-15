@@ -59,6 +59,94 @@ internal static class DesktopExit
     }
     internal static int Count(DesktopProfile[] profiles,string executable)=>Owners(profiles,executable).Length;
 
+    // A profile may own dozens of worker processes, or none. Verify the app that
+    // owns its lock and cache that PID/start-time pair only while it stays live.
+    internal sealed class Activity
+    {
+        Dictionary<DesktopProfile,Instance[]> verified=[];
+
+        [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+        static extern IntPtr CommandLineToArgvW(string command,out int count);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+
+        internal static bool MatchesCommand(DesktopProfile profile,string command)
+        {
+            if(string.IsNullOrWhiteSpace(command))return false;
+            var args=CommandLineToArgvW(command,out int count);
+            if(args==IntPtr.Zero)return false;
+            try
+            {
+                const string flag="--user-data-dir=";
+                string? data=null;
+                for(int i=1;i<count;i++)
+                {
+                    var arg=Marshal.PtrToStringUni(Marshal.ReadIntPtr(args,i*IntPtr.Size)) ?? "";
+                    if(arg.StartsWith("--type=",StringComparison.OrdinalIgnoreCase) || arg=="--type")return false;
+                    if(!arg.StartsWith("--user-data-dir",StringComparison.OrdinalIgnoreCase))continue;
+                    if(data!=null || !arg.StartsWith(flag,StringComparison.OrdinalIgnoreCase))return false;
+                    data=arg[flag.Length..];
+                }
+                return data==null ? profile.Default :
+                    Path.IsPathFullyQualified(data) && Preferences.Same(data,profile.Data);
+            }
+            finally {LocalFree(args);}
+        }
+
+        // On some Windows installations Restart Manager reports only System for
+        // the lock. This fallback is for the indicator only, never for shutdown.
+        static Instance[] DisplayOwners(DesktopProfile profile,string exe)
+        {
+            try {return Owners([profile],exe);}
+            catch(Exception e) when(e is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+            {
+                if(!Path.GetFileName(exe).Equals("Claude.exe",StringComparison.OrdinalIgnoreCase))return [];
+            }
+            var type=Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
+            if(type==null)return [];
+            using var self=Process.GetCurrentProcess();
+            dynamic locator=Activator.CreateInstance(type)!;
+            dynamic service=locator.ConnectServer(".",@"root\cimv2");
+            dynamic list=service.ExecQuery("SELECT ProcessId,CommandLine,ExecutablePath FROM Win32_Process "+
+                $"WHERE Name='Claude.exe' AND SessionId={self.SessionId}");
+            foreach(dynamic candidate in list)
+            {
+                if((string?)candidate.ExecutablePath is not {} path || !Preferences.Same(path,exe) ||
+                    (string?)candidate.CommandLine is not {} args || !MatchesCommand(profile,args))continue;
+                using var proc=Process.GetProcessById((int)candidate.ProcessId);
+                if(proc.SessionId!=self.SessionId || proc.MainModule?.FileName is not {} image ||
+                    !Preferences.Same(image,exe) || proc.HasExited)continue;
+                long start=proc.StartTime.ToFileTimeUtc();
+                return [new Instance {Pid=proc.Id,Created=new FileTime{dwHighDateTime=(int)(start>>32),dwLowDateTime=(int)start}}];
+            }
+            return [];
+        }
+
+        internal HashSet<string> Scan(IEnumerable<DesktopProfile> profiles,string? executable)
+        {
+            Dictionary<DesktopProfile,Instance[]> next=[];
+            HashSet<string> active=new(StringComparer.OrdinalIgnoreCase);
+            foreach(var profile in profiles.DistinctBy(p=>p.Data,StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if(!profile.Open)continue;
+                    if(!verified.TryGetValue(profile,out var owners) || !owners.Any(Alive))
+                        owners=DisplayOwners(profile,profile.LaunchOptions(executable).FileName);
+                    if(owners.Length==0 || !profile.Open)continue;
+                    next[profile]=owners;
+                    active.Add(profile.Config);
+                }
+                catch(Exception ex) when(DesktopProfile.FileError(ex) || ex is InvalidOperationException or System.ComponentModel.Win32Exception
+                    or COMException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+                {
+                    // Missing or inaccessible ownership is never evidence of a running account.
+                }
+            }
+            verified=next;
+            return active;
+        }
+    }
+
     static bool Alive(Instance app)
     {
         try
