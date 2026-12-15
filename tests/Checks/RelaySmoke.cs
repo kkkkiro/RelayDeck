@@ -224,6 +224,7 @@ internal static class RelaySmoke
         window.Loaded+=(_,_)=>{
             try
             {
+                const string reminder="등록할 계정으로 Claude Desktop에 먼저 로그인해 주세요.";
                 if(mode=="rename")
                 {
                     var row=(AccountRow)window.Rows.Children[1];
@@ -242,7 +243,7 @@ internal static class RelaySmoke
                             var fields=Find<TextBox>(dialog).ToArray();
                             valid=fields.Length==2 && fields[0].Text==original.Label && !fields[0].IsReadOnly &&
                                 fields[1].IsReadOnly && fields[1].Text==original.Directory &&
-                                !Find<RadioButton>(dialog).Any();
+                                !Find<RadioButton>(dialog).Any() && !Find<TextBlock>(dialog).Any(t=>t.Text==reminder);
                             if(!valid){dialog.DialogResult=false;return;}
                             fields[0].Text="취소할 이름";
                             if(!save){dialog.DialogResult=false;return;}
@@ -268,7 +269,7 @@ internal static class RelaySmoke
                 }
                 foreach(LoginMode? choice in new LoginMode?[]{LoginMode.Regular,LoginMode.Private,LoginMode.Regular,null})
                 {
-                    bool normalDefault=false,modeVisible=false;
+                    bool normalDefault=false,modeVisible=false,reminderAboveName=false;
                     window.Dispatcher.BeginInvoke(new Action(()=>{
                         var dialog=app.Windows.OfType<Dialog>().Single();
                         dialog.Opacity=0;
@@ -286,10 +287,14 @@ internal static class RelaySmoke
                         }
                         dialog.UpdateLayout();
                         modeVisible=modes.All(r=>r.IsVisible==choice.HasValue);
+                        var notice=Find<TextBlock>(dialog).SingleOrDefault(t=>t.Text==reminder);
+                        reminderAboveName=notice?.IsVisible==true &&
+                            notice.TranslatePoint(new Point(0,notice.ActualHeight),dialog).Y < fields[0].TranslatePoint(new Point(),dialog).Y;
                         if(choice==LoginMode.Regular)Capture(dialog,"add-account.png");
                         Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }),System.Windows.Threading.DispatcherPriority.Loaded);
                     var profile=Dialog.Edit(window,opts,null,out var chosen);
+                    if(!reminderAboveName)throw new Exception("Missing Desktop sign-in reminder above account name for "+choice);
                     if(!normalDefault || !modeVisible || choice!=chosen || profile==null ||
                         !Directory.Exists(profile.Directory) || (chosen==null)!=Preferences.Same(profile.Directory,opts.Folder))
                         throw new Exception("wrong login choice or default for "+choice);

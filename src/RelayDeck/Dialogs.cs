@@ -72,6 +72,17 @@ internal sealed partial class Dialog : Window
     public static Profile? Edit(MainWindow owner, Preferences pref, Profile? old, out LoginMode? loginMode)
     {
         var d = new Dialog(owner, old==null ? "계정 추가" : "계정 이름 변경",old==null ? "추가 후 로그인" : "저장");
+        if(old==null)
+        {
+            var reminder=Ui.Text("등록할 계정으로 Claude Desktop에 먼저 로그인해 주세요.",14,"#2448A6",bold:true);
+            reminder.TextWrapping=TextWrapping.Wrap;
+            reminder.TextTrimming=TextTrimming.None;
+            d.body.Children.Add(new Border {
+                Background=Ui.Brush("#EEF4FF"), CornerRadius=new CornerRadius(8),
+                Margin=new Thickness(0,14,0,0), Padding=new Thickness(12,10,12,10),
+                Child=reminder
+            });
+        }
         var label=Input(old?.Label ?? "");
         label.MaxLength=36;
         d.body.Children.Add(Caption("계정 이름"));
@@ -98,8 +109,8 @@ internal sealed partial class Dialog : Window
             login.Children.Add(modes);
             var note=Info("");
             void DescribeLogin() => note.Text=privateWindow.IsChecked==true
-                ? "기존 로그인과 분리된 창에서 새로 로그인합니다. 이번에만 시크릿 창을 사용합니다."
-                : "‘Google로 계속하기’를 눌러 Gmail 계정을 선택하세요. Claude에 이미 로그인되어 있으면 기존 계정으로 바로 연결될 수 있습니다.";
+                ? "시크릿 창에서도 Claude Desktop과 같은 계정으로 로그인하세요. 일반 창의 로그인 상태는 유지됩니다."
+                : "‘Google로 계속하기’를 눌러 Claude Desktop과 같은 계정을 선택하세요.\n다른 계정으로 연결되면 ‘••• → 시크릿 창에서 로그인’을 누르세요.";
             regular.Checked+=(_,_)=>DescribeLogin();
             privateWindow.Checked+=(_,_)=>DescribeLogin();
             DescribeLogin();
@@ -107,7 +118,7 @@ internal sealed partial class Dialog : Window
             d.body.Children.Add(login);
             d.body.Children.Add(link);
             d.body.Children.Add(row);
-            var pathNote=Info("계정이 로그인된 .claude 등의 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.");
+            var pathNote=Info("Claude Desktop과 같은 계정으로 로그인한 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.");
             pathNote.Visibility=Visibility.Collapsed;
             d.body.Children.Add(pathNote);
             link.Checked+=(_,_)=>{
