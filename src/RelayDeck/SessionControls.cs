@@ -102,7 +102,7 @@ public partial class MainWindow
 
     bool UpdateActivity()
     {
-        var current=settings.Current();
+        var current=settings.TerminalMode ? settings.Current() : null;
         string? owner=current?.Running()==true ? current.RunningProfile : null;
         bool changed=false;
         List<string> names=[];
@@ -115,7 +115,7 @@ public partial class MainWindow
             row.OwnsSession=selected;
             if(running)names.Add(row.Profile.Label);
         }
-        string label=names.Count==0 ? "" : "● 실행 중   "+string.Join(", ",names);
+        string label=names.Count==0 ? "" : (settings.TerminalMode ? "● Desktop 실행 중   " : "● 실행 중   ")+string.Join(", ",names);
         if(RunningLabel.Text!=label)
         {
             RunningLabel.Text=label;
@@ -144,20 +144,40 @@ public partial class MainWindow
         finally {scanning=false;}
     }
 
+    void ModeClick(object sender,RoutedEventArgs e)
+    {
+        if(opening || settings.TerminalMode==(sender==TerminalMode))return;
+        settings.TerminalMode=sender==TerminalMode;
+        if(!settings.TerminalMode)nextDesktop=Now;
+        Save();
+        Sessions();
+        Fit(false);
+    }
+
     void Sessions()
     {
         binding=true;
-        var current=settings.Current();
+        bool terminal=settings.TerminalMode;
+        TerminalMode.IsChecked=terminal;
+        DesktopMode.IsChecked=!terminal;
+        DesktopMode.IsEnabled=TerminalMode.IsEnabled=!opening;
+        FolderPanel.Visibility=terminal ? Visibility.Visible : Visibility.Collapsed;
+        ActionTitle.Text=terminal ? "터미널" : "Desktop";
+        SharingHelp.Topic=terminal ? "TerminalShare" : "Share";
+        LaunchHelp.Topic=terminal ? "TerminalLaunch" : "Launch";
+        Sharing.ToolTip=ScreenHelp.Topics[SharingHelp.Topic].Explanation;
+        Settings.ToolTip=terminal ? "한도 표시, 자동 계정 전환, 새로고침 및 실행 파일 설정" : "한도 표시, 새로고침 및 실행 파일 설정";
+        var current=terminal ? settings.Current() : null;
         bool running=current!=null && (current.Running() || InTransfer(current));
-        Sharing.IsChecked=settings.Share;
-        Sharing.IsEnabled=!opening && !Syncing;
+        Sharing.IsChecked=terminal ? settings.Share : DesktopSharing;
+        Sharing.IsEnabled=!opening && (terminal || !Syncing);
         ChooseFolder.IsEnabled=!opening;
         ConnectSession.IsEnabled=!opening && accounts.Count!=0;
         SessionList.IsEnabled=!opening && settings.Share && settings.Folder.Length>0;
         SessionList.Items.Clear();
         SessionList.Items.Add(new ComboBoxItem {Content=settings.Share ? "＋  새 공유 대화 시작" : "계정별 새 대화"});
         SessionList.SelectedIndex=0;
-        if(settings.Folder.Length>0)
+        if(terminal && settings.Folder.Length>0)
         {
             foreach(var s in settings.Conversations.Where(s=>Preferences.Same(settings.Folder,s.Folder)).OrderByDescending(s=>s.Created))
             {
@@ -170,7 +190,8 @@ public partial class MainWindow
         SessionList.ToolTip=current==null?"실행할 계정을 선택하면 새 대화가 시작됩니다.":"세션 "+current.Id+"\n"+current.FileName;
         var source=settings.Profiles.FirstOrDefault(p=>p.Directory==(running ? current?.RunningProfile : current?.Origin))?.Label;
         string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
-        SessionHint.Text=current==null && desktopStatus!="" ? desktopStatus :
+        SessionHint.Text=!terminal ? (!DesktopSharing ? "Desktop Code 세션 동기화 꺼짐" :
+            desktopStatus!="" ? desktopStatus : "Claude Desktop의 Code 탭에 저장된 대화를 계정 간에 공유합니다.") :
             !settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
             running ? label+"터미널 사용 중 · 전환하려면 /exit로 종료하세요." :
             current==null ? "다른 계정에서도 이 대화를 이어갈 수 있습니다." :
@@ -178,19 +199,24 @@ public partial class MainWindow
         SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");
         foreach(var row in accounts)
         {
+            row.TerminalMode=terminal;
             row.SessionBusy=opening || running;
             row.Resume=current!=null;
         }
         UpdateActivity();
         binding=false;
-        if(sessionClock.IsEnabled && !MatchesCurrent())_=SyncDesktop();
+        if(sessionClock.IsEnabled && !terminal && (!MatchesCurrent() || Now>=nextDesktop))_=SyncDesktop();
         UpdateRelay();
         Repaint();
     }
     void ShareClick(object sender,RoutedEventArgs e)
     {
-        settings.Share=Sharing.IsChecked==true;
-        if(!settings.Share) { DisarmAll();relayMessage=""; }
+        if(settings.TerminalMode)
+        {
+            settings.Share=Sharing.IsChecked==true;
+            if(!settings.Share) { DisarmAll();relayMessage=""; }
+        }
+        else settings.DesktopShare=Sharing.IsChecked==true;
         Save();
         Sessions();
     }
@@ -240,7 +266,7 @@ public partial class MainWindow
             catch(IOException){} catch(UnauthorizedAccessException){}
         }
         if(changed) {Save();Sessions();}
-        if(!MatchesCurrent() || (settings.Share && Now>=nextDesktop))_=SyncDesktop();
+        if(!settings.TerminalMode && (!MatchesCurrent() || (DesktopSharing && Now>=nextDesktop)))_=SyncDesktop();
         _=ScanActivity();
     }
     void StartTerminal(AccountRow row)

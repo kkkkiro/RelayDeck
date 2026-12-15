@@ -50,6 +50,38 @@
       <Setter Property="BorderBrush" Value="#294FCE"/>
       <Setter Property="Foreground" Value="White"/>
     </Style>
+    <Style x:Key="Mode" TargetType="RadioButton">
+      <Setter Property="Height" Value="31"/>
+      <Setter Property="Width" Value="88"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#415779"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Segment" Background="Transparent" CornerRadius="6" BorderBrush="Transparent" BorderThickness="2">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Segment" Property="Background" Value="#DCE5FC"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Segment" Property="Background" Value="#294FCE"/>
+                <Setter Property="Foreground" Value="White"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Segment" Property="BorderBrush" Value="#6287EF"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Segment" Property="Opacity" Value="0.6"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="Sub" TargetType="TextBlock">
       <Setter Property="Foreground" Value="#596882"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
@@ -116,7 +148,14 @@
           </Grid>
           <TextBlock Text="RelayDeck" FontWeight="Bold" FontSize="21" Margin="11,-2,0,0" VerticalAlignment="Center"/>
           <Border Width="1" Background="#DAE0EA" Height="19" Margin="17,0"/>
-          <TextBlock Text="Claude Code" FontWeight="SemiBold" FontSize="15" Foreground="#546078" VerticalAlignment="Center"/>
+          <Border CornerRadius="9" Background="#EAF0F8" Padding="3">
+            <StackPanel Orientation="Horizontal">
+              <RadioButton x:Name="DesktopMode" Style="{StaticResource Mode}" Content="Desktop" Click="ModeClick"
+                           ToolTip="Claude Desktop 계정 전환 및 Code 탭 세션 공유"/>
+              <RadioButton x:Name="TerminalMode" Style="{StaticResource Mode}" Content="터미널" Click="ModeClick"
+                           ToolTip="작업 폴더에서 Claude Code 터미널 실행"/>
+            </StackPanel>
+          </Border>
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <TextBlock x:Name="LastUpdate" Style="{StaticResource Sub}" Margin="0,0,15,0" AutomationProperties.LiveSetting="Polite"/>
@@ -173,7 +212,7 @@
     </DockPanel>
     <Border Grid.Row="2" Background="#E8EDF6" CornerRadius="10" Margin="32,0,32,16" Padding="17,10,10,10">
       <StackPanel>
-      <DockPanel>
+      <DockPanel x:Name="FolderPanel">
         <Button x:Name="ChooseFolder" Content="폴더 선택" DockPanel.Dock="Right" Height="31" Padding="12,0"
                 Click="ChooseClick" Margin="10,0,0,0"/>
         <Path VerticalAlignment="Center" Data="M1,4 Q1,2 3,2 L8,2 11,5 19,5 Q21,5 21,7 L21,16 Q21,18 19,18 L3,18 Q1,18 1,16 Z M1,8 L21,8"
@@ -183,17 +222,17 @@
         <Border Width="1" Height="14" Background="#C5CFE2" Margin="0,0,14,0"/>
         <TextBlock x:Name="Folder" FontSize="14" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#405276"/>
       </DockPanel>
-      <Border Height="1" Background="#D4DDEB" Margin="0,9,0,9"/>
+      <Border Height="1" Background="#D4DDEB" Margin="0,9,0,9" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
       <DockPanel>
         <CheckBox x:Name="Sharing" Content="세션 공유" VerticalAlignment="Center" VerticalContentAlignment="Center"
                   FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="Desktop의 Code 탭에 저장한 세션을 계정 간에 공유합니다."/>
-        <local:Hint Topic="Share"/>
-        <local:Hint Topic="Connect" DockPanel.Dock="Right" Margin="2,0,0,0"/>
+        <local:Hint x:Name="SharingHelp" Topic="Share" Margin="0,0,6,0"/>
+        <local:Hint Topic="Connect" DockPanel.Dock="Right" Margin="2,0,0,0" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
         <Button x:Name="ConnectSession" Content="기존 세션 연결" DockPanel.Dock="Right" Height="31" Padding="12,0"
-                Click="ConnectClick" Margin="10,0,0,0"/>
+                Click="ConnectClick" Margin="10,0,0,0" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
         <ComboBox x:Name="SessionList" Height="31" Width="235" Margin="7,0,12,0" FontSize="13"
                   Padding="8,4" Background="White" BorderBrush="#CCD7EB" VerticalContentAlignment="Center"
-                  AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged"/>
+                  AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
         <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
       </DockPanel>
       <DockPanel x:Name="RelayPanel" Visibility="Collapsed" Margin="0,8,0,0">
@@ -221,6 +260,7 @@
               <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="150"/>
               <ColumnDefinition Width="137"/>
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal">
@@ -240,8 +280,12 @@
               <local:Hint Topic="Model"/>
             </StackPanel>
             <StackPanel Grid.Column="4" Orientation="Horizontal">
-              <TextBlock Text="Claude Code" Style="{StaticResource ColHeader}" Margin="6,0,0,0"/>
-              <local:Hint Topic="Launch"/>
+              <TextBlock Text="초기화권" Style="{StaticResource ColHeader}" Margin="10,0,0,0"/>
+              <local:Hint Topic="Reset"/>
+            </StackPanel>
+            <StackPanel Grid.Column="5" Orientation="Horizontal">
+              <TextBlock x:Name="ActionTitle" Style="{StaticResource ColHeader}" Margin="6,0,0,0"/>
+              <local:Hint x:Name="LaunchHelp" Topic="Launch"/>
             </StackPanel>
           </Grid>
         </Border>

@@ -10,6 +10,8 @@ internal sealed class Preferences
     public string Executable { get; set; } = "";
     public int Interval { get; set; } = 5;
     public bool ShowRemainingTime { get; set; } = true;
+    public bool TerminalMode { get; set; }
+    public bool? DesktopShare { get; set; }
     public bool AutoSwitch { get; set; }
     public bool PreferSoonestReset { get; set; }
     public HashSet<string> SwitchAccounts { get; set; } = [];
@@ -84,10 +86,21 @@ internal sealed record WindowLimit(string Key, string Name, double Used, DateTim
     public bool Expired(DateTimeOffset now) => Resets is { } at && at <= now;
     public string Percent => Left is > 0 and < 1 ? "<1%" : Left is > 99 and < 100 ? ">99%" :
         Left.ToString("0.#", CultureInfo.InvariantCulture) + "%";
-    public string TimeLeft(DateTimeOffset now, bool remaining = false)
+    public string TimeLeft(DateTimeOffset now, bool remaining = false) =>
+        Resets is {} at ? LimitTime.Duration(at,now,remaining) : "";
+    public string ResetText(DateTimeOffset now, bool showRemaining)
     {
-        if (Resets == null) return "";
-        var d = Resets.Value - now;
+        if (Resets == null) return "초기화 시각 미제공";
+        if (Expired(now)) return "초기화 시각 지남";
+        return showRemaining ? TimeLeft(now,remaining:true) : LimitTime.Calendar(Resets.Value,now)+" 초기화";
+    }
+}
+
+internal static class LimitTime
+{
+    public static string Duration(DateTimeOffset at,DateTimeOffset now,bool remaining)
+    {
+        var d = at - now;
         if (d <= TimeSpan.Zero) return "재확인 필요";
         if (d.TotalMinutes < 1) return remaining ? "1분 미만 남음" : "1분 이내";
         string duration = d.Days > 0 ? d.Days + "일" + (d.Hours == 0 ? "" : " " + d.Hours + "시간")
@@ -95,15 +108,22 @@ internal sealed record WindowLimit(string Key, string Name, double Used, DateTim
             : d.Minutes + "분";
         return duration + (remaining ? " 남음" : " 후");
     }
-    public string ResetText(DateTimeOffset now, bool showRemaining)
+    public static string Calendar(DateTimeOffset at,DateTimeOffset now)
     {
-        if (Resets == null) return "초기화 시각 미제공";
-        if (Expired(now)) return "초기화 시각 지남";
-        if (showRemaining) return TimeLeft(now, remaining:true);
-        var t = Resets.Value.LocalDateTime;
+        var t = at.LocalDateTime;
         var days = (t.Date - now.LocalDateTime.Date).Days;
         var day = days == 0 ? "오늘" : days == 1 ? "내일" : t.ToString("M'/'d (ddd)", CultureInfo.GetCultureInfo("ko-KR"));
-        return day + " " + t.ToString("HH:mm") + " 초기화";
+        return day + " " + t.ToString("HH:mm");
+    }
+}
+
+internal readonly record struct ResetGrant(int Count,DateTimeOffset? Ends,DateTimeOffset? Starts=null)
+{
+    public bool Current(DateTimeOffset now)=>Count>0 && (Starts==null || Starts<=now) && (Ends==null || Ends>now);
+    public static (long Count, DateTimeOffset? Earliest) Summary(IEnumerable<ResetGrant> grants, DateTimeOffset now)
+    {
+        var active=grants.Where(g=>g.Current(now)).ToArray();
+        return (active.Sum(g=>(long)g.Count),active.Min(g=>g.Ends));
     }
 }
 
@@ -140,8 +160,31 @@ internal static class UsageLimits
         return null;
     }
 
-    public static List<WindowLimit> Parse(string response)
+    internal static List<ResetGrant>? ReadGrants(JsonElement source)
     {
+        var rows=source.Field("grants");
+        if(rows.ValueKind!=JsonValueKind.Array || source.Field("eligible").ValueKind==JsonValueKind.False)return null;
+        var result=new List<ResetGrant>();
+        foreach(var row in rows.EnumerateArray())
+        {
+            if(row.Field("paused").ValueKind==JsonValueKind.True)continue;
+            if(Number(row.Field("resets_left")) is not {} count || count<0 || count>int.MaxValue || count!=Math.Truncate(count))return null;
+            if(count==0)continue;
+            var ends=row.Field("ends_at");
+            var starts=row.Field("starts_at");
+            var until=Timestamp(ends);
+            var from=Timestamp(starts);
+            if((ends.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && until==null) ||
+               (starts.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && from==null))return null;
+            result.Add(new((int)count,until,from));
+        }
+        return result;
+    }
+
+    public static List<WindowLimit> Parse(string response)=>Parse(response,out _);
+    public static List<WindowLimit> Parse(string response,out List<ResetGrant>? grants)
+    {
+        grants=null;
         foreach (var line in response.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             if (!line.TrimStart().StartsWith('{')) continue;
@@ -154,7 +197,9 @@ internal static class UsageLimits
                 if (msg.Str("type") != "control_response" || envelope.Str("request_id") != "dashboard" || envelope.Str("subtype") != "success") continue;
                 var payload = envelope.Field("response");
                 if (payload.Field("rate_limits_available").ValueKind == JsonValueKind.False) return [];
-                return ReadLimits(payload.Field("rate_limits"));
+                var limits=payload.Field("rate_limits");
+                grants=ReadGrants(limits.Field("cedar_ember"));
+                return ReadLimits(limits);
             }
         }
         return [];

@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     internal MainWindow(Preferences options, bool preview, string? dataRoot=null)
     {
         settings=options;
+        settings.DesktopShare??=settings.Share;
         storageRoot=dataRoot??Preferences.Root;
         testRoot=dataRoot;
         desktopSessions=new(storageRoot);
@@ -74,7 +75,7 @@ public partial class MainWindow : Window
 
     void Fit(bool initial)
     {
-        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(376+(settings.AutoSwitch?40:0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
+        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(320+(settings.TerminalMode ? settings.AutoSwitch?96:56 : 0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
         if(WindowState==WindowState.Normal && (initial||Height<desired))
         {
             Height=desired;
@@ -86,7 +87,7 @@ public partial class MainWindow : Window
         var r=new AccountRow(p,accounts.Count);
         r.Run.Click+=async (_,_)=>{
             if(r.NeedsLogin)await SignIn(r);
-            else if(r.Resume)await LaunchTerminal(r);
+            else if(settings.TerminalMode)await LaunchTerminal(r);
             else await OpenDesktop(r);
         };
         r.More.Click+=(_,_)=>AccountMenu(r).IsOpen=true;
@@ -106,12 +107,15 @@ public partial class MainWindow : Window
             m.Items.Add(opt);
         }
         bool ready=!r.Busy && !r.SigningIn && !r.Launching && !switchingDesktop;
-        Item("기존 창 유지하고 열기",async ()=>await OpenDesktop(r,keepOpen:true),
-            ready && !opening && r.Who!=null && !r.DesktopRunning,
-            r.DesktopRunning ? "이 계정의 Claude Desktop이 이미 열려 있습니다." :
-            settings.Share ? "저장된 Code 세션을 이 계정에 반영하고 엽니다. 같은 대화를 두 창에서 동시에 진행하지 마세요." :
-            "세션 공유가 꺼져 있어 동기화 없이 이 계정을 엽니다.");
-        m.Items.Add(new Separator());
+        if(!settings.TerminalMode)
+        {
+            Item("기존 창 유지하고 열기",async ()=>await OpenDesktop(r,keepOpen:true),
+                ready && !opening && r.Who!=null && !r.DesktopRunning,
+                r.DesktopRunning ? "이 계정의 Claude Desktop이 이미 열려 있습니다." :
+                DesktopSharing ? "저장된 Code 세션을 이 계정에 반영하고 엽니다. 같은 대화를 두 창에서 동시에 진행하지 마세요." :
+                "세션 공유가 꺼져 있어 동기화 없이 이 계정을 엽니다.");
+            m.Items.Add(new Separator());
+        }
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
         bool canLogin=ready && cli!=null && !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory);
         Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),canLogin);
@@ -194,7 +198,7 @@ public partial class MainWindow : Window
         string msg=!saved ? "설정을 저장하지 못했습니다. 폴더 접근 권한을 확인하세요." :
             otherSdkFolders!="" ? $"별도 Claude 작업이 {otherSdkFolders} 설정 폴더를 사용 중입니다. 이 계정의 한도가 줄어들 수 있습니다." :
             cli==null && !updating ? "Claude Code를 찾지 못했습니다. 위의 설정 버튼에서 claude.exe를 선택하세요." :
-            settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
+            settings.TerminalMode && settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
             accounts.Any(r=>r.Error!=null && r.Checked!=null) ? "일부 계정을 새로 확인하지 못했습니다. 회색 막대는 마지막으로 확인된 값입니다." : "";
         NoticeText.Text=msg;
         Notice.Visibility=msg=="" ? Visibility.Collapsed : Visibility.Visible;
@@ -301,7 +305,7 @@ public partial class MainWindow : Window
 
     internal async Task LaunchTerminal(AccountRow r)
     {
-        if(cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
+        if(!settings.TerminalMode || cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
         var intended=r.Who;
         if(!Directory.Exists(settings.Folder) && !Pick()) return;
         if(!accounts.Contains(r)) return;

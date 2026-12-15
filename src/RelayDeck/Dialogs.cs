@@ -213,16 +213,19 @@ internal sealed partial class Dialog : Window
         var remaining=Option("남은 시간","4일 3시간 남음",current.ShowRemainingTime);
         Option("날짜와 시각","12/18 (금) 17:25 초기화",!current.ShowRemainingTime);
         d.body.Children.Add(modes);
+        d.body.Children.Add(Info("초기화권도 같은 방식으로 표시합니다. 여러 장이면 가장 빠른 만료 시각을 보여줍니다."));
         d.body.Children.Add(Caption("자동 새로고침"));
         var selector = new ComboBox {Height=35, Padding=new Thickness(9,6,9,6)};
         int[] options = [0,5,10,15,30];
         foreach (int n in options) selector.Items.Add(n==0?"사용 안 함":n+"분마다");
         selector.SelectedIndex=Array.IndexOf(options,current.Interval);
         d.body.Children.Add(selector);
-        d.body.Children.Add(Caption("공유 세션"));
+        var relayGroup=new StackPanel {Visibility=current.TerminalMode ? Visibility.Visible : Visibility.Collapsed};
+        d.body.Children.Add(relayGroup);
+        relayGroup.Children.Add(Caption("터미널 공유 세션"));
         var auto=new CheckBox { Content="한도 소진 시 다른 계정으로 자동 전환",IsChecked=current.AutoSwitch,
             VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
-        d.body.Children.Add(auto);
+        relayGroup.Children.Add(auto);
         var panel=new StackPanel();
         panel.Children.Add(Caption("전환 우선순위"));
         var priorities=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
@@ -270,7 +273,7 @@ internal sealed partial class Dialog : Window
         foreach(var choice in choices)choice.Box.Click+=(_,_)=>UpdateChoices();
         auto.Click+=(_,_)=>UpdateChoices();
         UpdateChoices();
-        d.body.Children.Add(panel);
+        relayGroup.Children.Add(panel);
         d.body.Children.Add(Caption("Claude Code 실행 파일"));
         var row=new DockPanel();
         var find=new Button {Content="찾기",Margin=new Thickness(8,0,0,0)};
@@ -296,7 +299,7 @@ internal sealed partial class Dialog : Window
             current.ShowRemainingTime=remaining.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;
             current.PreferSoonestReset=byReset.IsChecked==true;
-            if(current.AutoSwitch)
+            if(current.TerminalMode && current.AutoSwitch)
                 current.SwitchAccounts=choices.Where(x=>x.Box.IsChecked==true && x.Key.Length!=0).Select(x=>x.Key).ToHashSet();
             current.Executable=custom;
             d.DialogResult=true;

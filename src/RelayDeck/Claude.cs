@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace RelayDeck;
 
-internal sealed record Readout(Identity? User, List<WindowLimit> Limits, string? Error = null, bool LoginNeeded = false);
+internal sealed record Readout(Identity? User, List<WindowLimit> Limits, string? Error = null, bool LoginNeeded = false,
+    List<ResetGrant>? Grants = null);
 internal sealed record Claude(string Exe, string? Script = null)
 {
     internal string QueryFolder { get; init; } = Path.Combine(Preferences.Root,"Query");
@@ -148,8 +149,8 @@ internal sealed record Claude(string Exe, string? Script = null)
             auth = await Check(p, token);
             if (auth.User == null) return auth;
             string raw = await Read(p, UsageRequest, UsageOptions, token);
-            var limits = UsageLimits.Parse(raw);
-            return limits.Count == 0 ? auth with { Error = "한도 응답 없음 · 터미널에서 /usage 확인" } : auth with { Limits = limits };
+            var limits = UsageLimits.Parse(raw,out var grants);
+            return auth with { Limits=limits, Grants=grants, Error=limits.Count==0 ? "한도 응답 없음 · 터미널에서 /usage 확인" : null };
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new(auth?.User, [], "조회 시간 초과 · 다시 시도하세요."); }
         catch (Exception) when (!token.IsCancellationRequested) { return new(auth?.User, [], "조회 실패 · CLI와 네트워크를 확인하세요."); }

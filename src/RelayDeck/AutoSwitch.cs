@@ -15,7 +15,8 @@ public partial class MainWindow
 
     void UpdateRelay()
     {
-        RelayPanel.Visibility=settings.AutoSwitch ? Visibility.Visible : Visibility.Collapsed;
+        RelayPanel.Visibility=settings.AutoSwitch && (settings.TerminalMode || watches.Values.Any(w=>w.Pending))
+            ? Visibility.Visible : Visibility.Collapsed;
         if(!settings.AutoSwitch)return;
         CancelRelay.Visibility=watches.Values.Any(w=>w.Pending) ? Visibility.Visible : Visibility.Collapsed;
         int count=accounts.Where(a=>RelayPolicy.Allowed(settings,a.Profile,a.Who))

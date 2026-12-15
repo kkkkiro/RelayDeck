@@ -20,8 +20,11 @@ internal static class ScreenHelp
         ["Five"]=new("5시간","현재 5시간 구간에 남은 한도입니다. 정보 없음은 조회 결과에 이 항목이 빠졌다는 뜻입니다."),
         ["Week"]=new("주간 전체","모든 모델을 합친 주간 잔여율입니다. 막대에 마우스를 올리면 정확한 초기화 시각을 볼 수 있습니다."),
         ["Model"]=new("모델별 주간","Fable 등 표시된 모델에 남은 주간 한도입니다. 주간 전체와 모델별 잔여량을 함께 확인하세요."),
+        ["Reset"]=new("초기화권","남은 수량과 가장 빠른 만료를 표시합니다. 수량 위에 마우스를 올리면 만료 시각별 수량을 볼 수 있습니다. 초기화권은 자동으로 사용하지 않습니다."),
         ["Refresh"]=new("새로고침 · 설정","F5로 모든 계정을 다시 조회합니다. 톱니바퀴에서 조회 간격과 초기화 시간 표시 방식을 바꿀 수 있습니다."),
         ["Folder"]=new("작업 폴더","터미널을 시작할 프로젝트 폴더입니다. Desktop의 Code 탭을 열 때는 선택할 필요가 없습니다."),
+        ["TerminalShare"]=new("세션 공유","선택한 작업 폴더에서 터미널 대화를 계정 간에 이어갑니다. 끄면 계정마다 독립된 새 대화를 시작합니다."),
+        ["TerminalLaunch"]=new("실행 · 이어서","선택한 계정으로 Claude Code 터미널을 엽니다. 대화를 바꾸려면 기존 터미널에서 /exit로 종료하세요."),
         ["Connect"]=new("기존 세션 연결","터미널에서 저장한 대화를 선택합니다. 연결하면 실행 버튼이 ‘이어서’로 바뀝니다. Desktop 세션 공유에는 필요 없습니다."),
         ["Switch"]=new("자동 전환","설정에서 선택한 계정으로 한도 소진 시 터미널 대화를 이어갑니다. Desktop의 열린 창은 자동으로 바뀌지 않습니다.")
     };
@@ -60,7 +63,7 @@ internal sealed partial class Dialog
         guide.accept.Click+=(_,_)=>guide.DialogResult=true;
         guide.problem.Visibility=Visibility.Collapsed;
         guide.bottom.Margin=new Thickness(0,18,0,0);
-        var intro=Ui.Text("Desktop에서 대화를 이어가려면 ‘세션 공유’를 켠 뒤 원하는 계정의 ‘실행’을 누르세요.\n‘기존 세션 연결’은 터미널에서 작업할 때만 사용합니다.",14,"#20459D",true);
+        var intro=Ui.Text("상단에서 Desktop 또는 터미널을 선택한 뒤 계정의 ‘실행’을 누르세요.\n모드만 바꾸면 열린 창은 유지됩니다. 세션 공유 설정은 모드별로 저장됩니다.",14,"#20459D",true);
         intro.TextWrapping=TextWrapping.Wrap;
         intro.LineHeight=23;
         guide.body.Children.Add(new Border {Background=Ui.Brush("#EEF4FF"),CornerRadius=new CornerRadius(8),
@@ -88,8 +91,8 @@ internal sealed partial class Dialog
             }
         }
         Section("Claude Desktop","Share","Launch","Keep");
-        Section("계정과 잔여 한도","Add","Account","Five","Week","Model","Refresh");
-        Section("터미널 전용 기능","Folder","Connect","Switch");
+        Section("계정과 잔여 한도","Add","Account","Five","Week","Model","Reset","Refresh");
+        Section("터미널 전용 기능","Folder","TerminalShare","TerminalLaunch","Connect","Switch");
         guide.ShowDialog();
     }
 }

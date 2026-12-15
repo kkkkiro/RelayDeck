@@ -1,6 +1,6 @@
 # RelayDeck
 
-RelayDeck 1.7 Desktop은 계정별 실행 상태와 잔여 한도를 표시하는 Windows 앱입니다. 1.7 화면에서 각 계정의 Claude Desktop을 직접 열고 Code 탭의 전체 로컬 세션을 동기화합니다.
+RelayDeck은 Windows에서 계정별 잔여 한도와 초기화권을 확인하고 원하는 계정으로 Claude Desktop 또는 Claude Code 터미널을 여는 앱입니다.
 
 [Windows x64 실행 파일 받기](https://github.com/kkkkiro/RelayDeck/releases/latest/download/RelayDeck.exe) · [릴리스 내역](https://github.com/kkkkiro/RelayDeck/releases) · [사용 설명서](docs/guide.md)
 
@@ -14,7 +14,8 @@ Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 
 
 1. `RelayDeck.exe`를 실행합니다. 기본 Claude Code 설정 폴더가 있으면 자동으로 연결됩니다.
 2. **등록할 계정으로 [Claude 웹(claude.ai)](https://claude.ai)에 먼저 로그인하세요.** RelayDeck의 **계정 추가**에서 표시 이름을 입력하고 **추가 후 로그인**을 누릅니다. **일반 창**에서는 브라우저의 Claude 웹 계정이 연동됩니다.
-3. **세션 공유**를 켜고 원하는 계정의 **실행** 또는 **새 창**을 누르세요. 등록된 기존 Desktop 창이 트레이까지 종료되면 전체 Code 목록을 동기화하고 선택한 계정만 엽니다. Code 탭에서 이어갈 세션을 고르세요.
+3. 상단에서 **Desktop** 또는 **터미널**을 선택하세요. 모드만 바꾸면 열려 있는 창은 유지됩니다. 마지막 모드와 모드별 세션 공유 설정을 기억합니다.
+4. **Desktop**에서는 **세션 공유**를 켜고 원하는 계정의 **실행** 또는 **새 창**을 누르세요. 기존 Desktop을 종료하고 Code 목록을 동기화한 뒤 선택한 계정을 엽니다. **터미널**에서는 작업 폴더를 선택하고 **실행** 또는 **이어서**를 누르세요. [터미널 화면 보기](docs/terminal.png)
 
 Chrome에 이미 Claude가 로그인되어 있으면 계정 선택을 건너뛸 수 있습니다. 기존 로그인을 유지한 채 다른 계정을 추가하려면 **시크릿 창**을 선택하세요. 이미 등록한 행에서는 **••• → 시크릿 창에서 로그인**을 사용하세요. 시크릿 창은 이번 로그인에만 적용됩니다. [계정 추가 화면과 사용법](docs/guide.md#시작하기)
 
@@ -26,13 +27,15 @@ Claude Desktop을 연 계정만 상단과 표에 **● 실행 중**으로 표시
 
 한도는 기본 5분 간격으로 조회합니다. **F5**로 바로 확인할 수도 있습니다. **정보 없음**은 Claude Code가 해당 항목을 제공하지 않았다는 뜻입니다.
 
+**초기화권** 열에는 유효한 수량과 가장 이른 만료를 표시합니다. **설정 → 한도 초기화 표시**에 따라 남은 시간 또는 만료 일시로 바뀝니다. 목록을 확인할 수 없을 때는 **정보 없음**으로 표시합니다. [초기화권 관리](docs/guide.md#초기화권)
+
 ## 계정을 바꿔 같은 대화 이어가기
 
 기존 창을 유지하려면 **세션 공유**를 켜고 열려는 계정에서 **••• → 기존 창 유지하고 열기**를 선택하세요. 저장된 Code 세션을 반영한 뒤 새 계정 창이 열립니다. 기존 계정에서 응답이 끝난 뒤 새 창에서 같은 대화를 선택하세요. 두 창에서 같은 대화를 동시에 진행하지 마세요.
 
 **세션 공유**를 켜면 등록한 계정과 조직에 맞는 Desktop 프로필의 Code 탭을 15초 간격과 앱 실행 직전에 동기화합니다. 열린 프로필에 반영할 변경은 해당 앱이 완전히 종료되면 적용합니다. 일반 채팅, Cowork, 로그인과 권한은 동기화하지 않습니다. [사용법](docs/guide.md#같은-세션을-다른-계정에서-이어가기)
 
-**자동 전환은 1.7의 터미널 세션에만 적용됩니다.** 기본값은 꺼짐입니다. **설정 → 공유 세션**에서 참여 계정을 선택하고 **기존 세션 연결 → 이어서**로 터미널을 시작하세요.
+**자동 전환은 터미널 세션에만 적용됩니다.** 기본값은 꺼짐입니다. **터미널 → 설정 → 터미널 공유 세션**에서 참여 계정을 선택하고 새 공유 대화를 실행하거나 **기존 세션 연결 → 이어서**로 시작하세요.
 
 **전환 우선순위**에서 **잔여율이 높은 순**(기본값) 또는 **초기화가 빠른 순**을 선택할 수 있습니다. 초기화가 빠른 순은 사용 가능한 계정 중 다음 초기화까지 남은 시간이 가장 짧은 계정을 선택합니다. [두 방식의 비교와 예시](docs/guide.md#전환-우선순위)
 
@@ -56,7 +59,7 @@ Windows x64와 .NET 10 SDK가 설치된 환경에서 저장소 루트의 PowerSh
 
 기본 검사는 가상 계정과 테스트 대화로 실행합니다. 성공하면 `release\RelayDeck.exe`가 생성됩니다. 화면 검사용 예시 이미지는 `artifacts\render\`에 저장됩니다.
 
-Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke desktop-keep`을 실행합니다. 마지막 인수는 `desktop-keep`(기존 창 유지), `desktop-switch`(기존 창 종료 후 전환), `desktop`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
+Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke desktop-keep`을 실행합니다. 마지막 인수는 `desktop-keep`(기존 창 유지), `desktop-switch`(기존 창 종료 후 전환), `desktop`, `grants`, `help`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty` 중 하나입니다. 테스트용 CLI와 임시 프로필을 사용하며 결과는 `artifacts\Checks` 아래의 각 `result.log`에 기록합니다.
 
 | 경로 | 내용 |
 | --- | --- |

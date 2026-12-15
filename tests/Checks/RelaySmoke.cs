@@ -14,10 +14,11 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
+        opts.TerminalMode=!mode.StartsWith("desktop") && mode is not ("help" or "grants");
         if(mode=="independent")opts.Share=false;
         bool expectSwitch=mode is "switch" or "reset";
         foreach(var name in new[]{"A","B","C"})
@@ -33,7 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_ROOT",root);
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
-        if(mode is "settings" or "rename" or "help")return SettingsTest(app,opts,report,mode);
+        if(mode is "settings" or "rename" or "help" or "grants")return SettingsTest(app,opts,report,mode);
         if(mode is "desktop" or "desktop-switch" or "desktop-keep")return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
@@ -60,7 +61,7 @@ internal static class RelaySmoke
                             File.WriteAllText(marker,JsonSerializer.Serialize(new {pid=self.Id,procStart=self.StartTime.ToFileTimeUtc().ToString(),
                                 kind="interactive",entrypoint="claude-desktop"}));
                         }
-                        else await window.LaunchTerminal(rows[0]);
+                        else rows[0].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                     if(mode is "independent" or "external")
                     {
@@ -117,6 +118,16 @@ internal static class RelaySmoke
                         if(window.CancelRelay.Visibility==Visibility.Visible || opts.Current()?.Running()!=true ||
                             !NoDesktop() || !rows[0].OwnsSession)
                             throw new Exception("source not intact");
+                        if(mode=="disabled")
+                        {
+                            var session=opts.Current();
+                            window.DesktopMode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            if(opts.Current()!=session || session?.Running()!=true || rows.Any(r=>r.OwnsSession || r.Resume || !r.Run.IsEnabled))
+                                throw new Exception("terminal selection locked Desktop or lost its process after switching modes");
+                            window.TerminalMode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            if(!rows[0].OwnsSession || rows[0].Run.IsEnabled || opts.Current()!=session || !session.Running())
+                                throw new Exception("returning to Terminal did not restore the active session");
+                        }
                         File.WriteAllText(Path.Combine(root,"finished"),"");
                         File.AppendAllText(report,"PASS\n");
                         app.Shutdown(0);return;
@@ -216,8 +227,30 @@ internal static class RelaySmoke
                     File.WriteAllText(report,"Both old apps exited, final writes and rewind reached all profiles before B launched\nPASS\n");
                     app.Shutdown(0);return;
                 }
+                if(window.FindName("TerminalMode") is not RadioButton terminal ||
+                    window.FindName("DesktopMode") is not RadioButton desktop || desktop.IsChecked!=true)
+                    throw new Exception("missing Desktop / Terminal switch or incorrect default");
+                void SelectMode(RadioButton button)
+                {
+                    button.IsChecked=true;
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    window.UpdateLayout();
+                }
                 Toggle(false);
-                await Wait(()=>!opts.Share && window.Sharing.IsEnabled);
+                await Wait(()=>window.Sharing.IsChecked==false && window.Sharing.IsEnabled);
+                SelectMode(terminal);
+                if(!window.ChooseFolder.IsVisible || !window.SessionList.IsVisible || !window.ConnectSession.IsVisible ||
+                    !window.RelayPanel.IsVisible || window.Sharing.IsChecked!=true ||
+                    window.AccountMenu(rows[1]).Items.OfType<MenuItem>().Any(m=>m.Header?.ToString()=="기존 창 유지하고 열기"))
+                    throw new Exception("terminal controls and sharing must be independent");
+                var restored=new MainWindow(Preferences.Load(root),true);
+                if((restored.FindName("TerminalMode") as RadioButton)?.IsChecked!=true)
+                    throw new Exception("terminal mode did not persist");
+                restored.Close();
+                SelectMode(desktop);
+                if(window.Sharing.IsChecked!=false || window.RelayPanel.IsVisible)
+                    throw new Exception("desktop preferences lost");
+                await Wait(()=>window.Sharing.IsEnabled);
                 var name="local_"+Guid.NewGuid();
                 string Card(DesktopProfile d)=>Path.Combine(d.Cards,name+".json");
                 File.WriteAllText(Card(targets[0]),JsonSerializer.Serialize(new {sessionId=name,cliSessionId=Guid.NewGuid(),cwd=root}));
@@ -225,7 +258,7 @@ internal static class RelaySmoke
                 await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"opened-account2")));
                 if(File.Exists(Card(targets[1])))throw new Exception("shared while disabled");
                 Toggle(true);
-                await Wait(()=>opts.Share && window.Sharing.IsEnabled && targets.All(t=>File.Exists(Card(t))));
+                await Wait(()=>window.Sharing.IsChecked==true && window.Sharing.IsEnabled && targets.All(t=>File.Exists(Card(t))));
                 foreach(var index in new[]{0,2})
                 {
                     rows[index].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -236,9 +269,9 @@ internal static class RelaySmoke
                     if(!File.Exists(Path.Combine(p.Directory,"auth-confirmed")))
                         throw new Exception("Desktop opened without a fresh CLI login check on "+p.Label);
                 if(opts.Folder!="" || opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
-                    !window.ChooseFolder.IsVisible || !window.SessionList.IsVisible || !window.ConnectSession.IsVisible ||
-                    !window.SessionHint.Text.Contains("세션 1개 공유 중"))throw new Exception("unexpected 1.7 controls or session state");
-                File.WriteAllText(report,"Three Desktop launches without a folder, original controls and sharing off/on\nPASS\n");
+                    window.ChooseFolder.IsVisible || window.SessionList.IsVisible || window.ConnectSession.IsVisible ||
+                    !window.SessionHint.Text.Contains("세션 1개 공유 중"))throw new Exception("unexpected Desktop controls or session state");
+                File.WriteAllText(report,"Mode switch, persistence and separate sharing, three Desktop launches without a folder\nPASS\n");
                 app.Shutdown(0);
             }
             catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
@@ -277,13 +310,45 @@ internal static class RelaySmoke
             try
             {
                 const string reminder="등록할 계정으로 Claude 웹(claude.ai)에 먼저 로그인해 주세요.";
+                if(mode=="grants")
+                {
+                    var row=(AccountRow)window.Rows.Children[0];
+                    var today=DateTimeOffset.Now;
+                    var account=row.Who;
+                    bool Has(string s)=>Find<TextBlock>(row).Any(b=>b.Text==s);
+                    row.Update(new(account,[],Grants:[new(2,today.AddDays(9)),new(1,today.AddDays(2))]),today);
+                    row.Paint(today,true);
+                    if(!Has("3장") || !Has("2일 남음"))throw new Exception("wrong count or earliest expiry");
+                    row.Paint(today.AddDays(3),true);
+                    if(!Has("2장") || !Has("6일 남음"))throw new Exception("expired grant still counted");
+                    row.Paint(today.AddDays(10),true);
+                    if(!Has("0장"))throw new Exception("zero not shown");
+                    row.Update(new(Login("changed"),[]),today);
+                    row.Paint(today,true);
+                    if(Has("0장") || !Has("정보 없음"))throw new Exception("unknown inventory after login was displayed as zero");
+                    File.WriteAllText(report,"Automatic quantities, expiry, zero and account isolation\nPASS\n");
+                    app.Shutdown(0);return;
+                }
                 if(mode=="help")
                 {
                     var help=Find<Button>(window).SingleOrDefault(b=>b.Content as string=="?");
                     if(help==null || help.ActualWidth!=help.ActualHeight)throw new Exception("Missing circular dashboard help action");
-                    var tips=Find<FrameworkElement>(window).Where(c=>c.IsVisible && c.ToolTip is ToolTip)
+                    List<string> Tips()=>Find<FrameworkElement>(window).Where(c=>c.IsVisible && c.ToolTip is ToolTip)
                         .Select(c=>((ToolTip)c.ToolTip).Content).OfType<TextBlock>().Select(b=>b.Text).ToList();
-                    if(!tips.Any(t=>t.Contains("터미널") && t.Contains("기존 세션 연결")) ||
+                    var tips=Tips();
+                    bool desktopSettings=false;
+                    window.Dispatcher.BeginInvoke(new Action(()=>{
+                        var dialog=app.Windows.OfType<Dialog>().Single();
+                        dialog.Opacity=0;
+                        desktopSettings=!Find<CheckBox>(dialog).Any(b=>b.IsVisible && b.Content as string=="한도 소진 시 다른 계정으로 자동 전환");
+                        Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }),System.Windows.Threading.DispatcherPriority.Loaded);
+                    Dialog.Configure(window,opts,null,[]);
+                    if(!desktopSettings || opts.SwitchAccounts.Count!=3 || !opts.AutoSwitch)
+                        throw new Exception("Desktop settings displayed or changed Terminal-only options");
+                    window.TerminalMode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    window.UpdateLayout();
+                    if(!Tips().Any(t=>t.Contains("터미널") && t.Contains("기존 세션 연결")) ||
                        !tips.Any(t=>t.Contains("Code 탭")) || !tips.Any(t=>t.Contains("모델별")))
                         throw new Exception("Missing Desktop, terminal or quota hover explanations");
                     bool valid=false;

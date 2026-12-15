@@ -266,6 +266,24 @@ internal static class Program
         Assert(Read("""{"seven_day":{"utilization":null},"five_hour":{"utilization":"oops"}}""").Count==0,"bad data is not 100%");
         Assert(Read("""{"seven_day":{"utilization":174}}""").Single().Left==0,"overage");
         Assert(UsageLimits.Parse("bad response").Count==0,"unknown CLI reply");
+        List<ResetGrant>? Passes(string json)
+        {
+            UsageLimits.Parse("""{"type":"control_response","response":{"request_id":"dashboard","subtype":"success","response":{"rate_limits":{"cedar_ember":"""+json+"}}}}",out var grants);
+            return grants;
+        }
+        Assert(Passes("null")==null && Passes("""{"eligible":false}""")==null,"missing reset inventory is unknown");
+        Assert(Passes("""{"grants":[]}""")?.Count==0,"explicitly empty inventory is known");
+        Assert(Passes("""{"grants":[{"resets_left":1,"ends_at":"?"}]}""")==null,"invalid expiry is unknown");
+        Assert(Passes("""{"grants":[{"resets_left":-1}]}""")==null,"invalid count is unknown");
+        var at=DateTimeOffset.Parse("2026-12-16T00:00:00Z");
+        var inventory=Passes("""{"eligible":true,"grants":[{"resets_left":2,"ends_at":"2026-12-19T02:00:00Z"},{"resets_left":1,"ends_at":"2026-12-16T13:45:00+09:00"},{"resets_left":3,"ends_at":"2026-12-15T23:00:00Z"},{"resets_left":0,"ends_at":"2026-12-16T01:00:00Z"}]}""")!;
+        Assert(ResetGrant.Summary(inventory,at)==(3,at.AddMinutes(285)),"total unexpired resets, earliest expiration across time zones");
+        Assert(ResetGrant.Summary(inventory,at.AddMinutes(285))==(2,at.AddDays(3).AddHours(2)),"expire locally at the boundary");
+        Assert(ResetGrant.Summary(inventory,at.AddDays(6))==(0,null),"no countdown after last expiration");
+        var limited=Passes("""{"eligible":true,"grants":[{"resets_left":4,"paused":true},{"resets_left":2,"starts_at":"2026-12-17T00:00:00Z"},{"resets_left":1,"usable_now":false,"use_requires_limit":true}]}""")!;
+        Assert(ResetGrant.Summary(limited,at)==(1,null),"ignore paused and future grants but count unused resets that require a limit");
+        Assert(ResetGrant.Summary(limited,at.AddDays(1))==(3,null),"grant becomes visible at start time");
+        Assert(Passes("""{"eligible":false,"grants":[{"resets_left":2}]}""")==null,"ineligible grant data is unavailable");
         var p=new Profile("가 나",Path.GetFullPath(@"artifacts\A & B\1"));
         var c=new Claude(@"C:\Program Files\cli\claude.exe");
         var opt=c.Options(p,@"C:\Test & Folder (1)",false);
@@ -457,20 +475,20 @@ internal static class Program
         WindowLimit Week(int left,int days,int hours)=>new("week","",100-left,t.AddDays(days).AddHours(hours));
         WindowLimit Model(string name,int left,int days,int hours)=>new("model",name,100-left,t.AddDays(days).AddHours(hours));
         Readout[] rows=[
-            new(new("studio@example.com","max","A"),[Five(84,3,20),Week(62,4,3),Model("Fable",40,4,3)]),
-            new(new("personal@example.com","pro","B"),[Five(18,0,42),Week(37,2,4)]),
-            new(new("dev@example.com","max","C"),[Week(91,5,7),Model("Fable",77,5,7)]),
+            new(new("studio@example.com","max","A"),[Five(84,3,20),Week(62,4,3),Model("Fable",40,4,3)],Grants:[new(2,t.AddDays(30)),new(1,t.AddDays(6).AddHours(8))]),
+            new(new("personal@example.com","pro","B"),[Five(18,0,42),Week(37,2,4)],Grants:[]),
+            new(new("dev@example.com","max","C"),[Week(91,5,7),Model("Fable",77,5,7)],Grants:[new(1,t.AddHours(7).AddMinutes(23))]),
             new(new("lab@example.com","team","D"),[Five(0,1,12),Week(8,1,4),Model("Sonnet",25,1,4)]),
             new(null,[],"로그인이 필요합니다.",true)];
         string[] labels=["스튜디오","개인 작업","개발 팀","연구실","새 계정"];
         void Draw(string file,int number,int width,int height)
         {
-            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar"};
+            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar",TerminalMode=file is "calendar" or "terminal"};
             for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
             if(file is "preview" or "calendar" or "terminal")
             {
-                settings.AutoSwitch=file=="preview";
-                settings.PreferSoonestReset=file=="preview";
+                settings.AutoSwitch=file=="terminal";
+                settings.PreferSoonestReset=file=="terminal";
                 foreach(var p in settings.Profiles.Take(3))settings.SwitchAccounts.Add(RelayPolicy.Key(p,rows[settings.Profiles.IndexOf(p)].User));
                 var s=new Conversation {Origin=settings.Profiles[0].Directory,Folder=settings.Folder,
                     Created=t.AddMinutes(-75),Id=Guid.Parse("7e4dc621-4629-447e-ad0a-172f0f74d96a")};
@@ -515,7 +533,7 @@ internal static class Program
             enc.Save(stream);
             Assert(stream.Length>4000,file+" off-screen UI");
         }
-        Draw("preview",4,1120,872);
+        Draw("preview",4,1120,788);
         Draw("terminal",4,1120,872);
         Draw("calendar",4,1120,830);
         Draw("narrow",5,906,958);
@@ -531,16 +549,18 @@ internal static class Program
         }
         row.Paint(t,true);
         string[] labelsNow=Labels(row).ToArray();
+        Assert(labelsNow.Contains("3장") && labelsNow.Contains("6일 8시간 남음"),"count and earliest expiration on account row");
         Assert(labelsNow.Contains("3시간 20분 남음") && labelsNow.Count(s=>s=="4일 3시간 남음")==2,
             "countdown visible for all three windows");
         Assert(labelsNow.Contains("Fable") && !labelsNow.Any(s=>s.EndsWith(" 후") || s.EndsWith(" 초기화")),
             "no duplicate countdown or date and model label preserved");
         row.Paint(t,false);
+        Assert(Labels(row).Any(s=>s.EndsWith(" 만료")),"absolute expiry follows the same setting");
         Assert(Labels(row).Count(s=>s.EndsWith(" 초기화"))==3,"all three labels return to calendar mode");
         row.Update(rows[0] with { Error="offline",Limits=[]},t.AddMinutes(5));
         Assert(row.Limits.Count==3 && row.Checked==t,"same identity failure retains timestamp");
-        row.Update(rows[1] with { Error="offline",Limits=[]},t.AddMinutes(10));
-        Assert(row.Limits.Count==0 && row.Checked==null,"identity change invalidates old snapshot");
+        row.Update(rows[1] with { Error="offline",Limits=[],Grants=null},t.AddMinutes(10));
+        Assert(row.Limits.Count==0 && row.Checked==null && row.Grants==null,"identity change invalidates old snapshot and reset grants");
         row.Update(rows[4],t);
         row.Paint(t,true);
         Assert(row.NeedsLogin && row.Run.IsEnabled,"login accessible");

@@ -9,14 +9,15 @@ public partial class MainWindow
     Profile[] matchedProfiles=[];
     bool? sharingDesktop;
     bool switchingDesktop;
-    bool MatchesCurrent()=>sharingDesktop==settings.Share && matchedProfiles.SequenceEqual(settings.Profiles);
+    bool DesktopSharing=>settings.DesktopShare??settings.Share;
+    bool MatchesCurrent()=>sharingDesktop==DesktopSharing && matchedProfiles.SequenceEqual(settings.Profiles);
     List<DesktopProfile> FindDesktops(Profile[] profiles,bool requireCards=true)=>DesktopProfile.Find(profiles,
         testRoot==null ? null : Path.Combine(testRoot,"Desktop"),
         testRoot==null ? null : Path.Combine(testRoot,"DesktopProfiles"),requireCards);
 
     Task SyncDesktop()
     {
-        if(Syncing || switchingDesktop)return desktopTask??Task.CompletedTask;
+        if(settings.TerminalMode || Syncing || switchingDesktop)return desktopTask??Task.CompletedTask;
         return desktopTask=RefreshDesktop();
     }
 
@@ -28,7 +29,7 @@ public partial class MainWindow
             do
             {
                 var profiles=settings.Profiles.ToArray();
-                bool share=settings.Share;
+                bool share=DesktopSharing;
                 try
                 {
                     var (matches,result)=await Task.Run(()=>
@@ -55,8 +56,9 @@ public partial class MainWindow
                 matchedProfiles=profiles;
                 sharingDesktop=share;
                 nextDesktop=Now.AddSeconds(15);
+                if(settings.TerminalMode)return;
                 Sharing.ToolTip=desktopStatus+"\n열려 있는 Desktop 프로필은 완전히 종료된 뒤 반영됩니다.";
-                if(settings.Current()==null)SessionHint.Text=desktopStatus;
+                SessionHint.Text=desktopStatus;
             }
             while(!closed.IsCancellationRequested && !MatchesCurrent());
         }
@@ -65,7 +67,7 @@ public partial class MainWindow
 
     async Task OpenDesktop(AccountRow row,bool keepOpen=false)
     {
-        if(row.Who is not {} user || row.Launching || row.SigningIn || opening || !accounts.Contains(row))return;
+        if(settings.TerminalMode || row.Who is not {} user || row.Launching || row.SigningIn || opening || !accounts.Contains(row))return;
         row.Launching=opening=switchingDesktop=true;
         Sessions();
         try
@@ -74,7 +76,7 @@ public partial class MainWindow
             if(closed.IsCancellationRequested || !accounts.Contains(row))return;
             var token=closed.Token;
             var profiles=settings.Profiles.ToArray();
-            bool share=settings.Share;
+            bool share=DesktopSharing;
             SessionHint.Text="Desktop 계정 확인 중…";
             var matches=await Task.Run(()=>FindDesktops(profiles),token);
             var desktop=matches.SingleOrDefault(d=>Preferences.Same(d.Config,row.Profile.Directory));
@@ -95,7 +97,7 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 if(keepOpen && desktop.Open)
                     throw new InvalidOperationException("선택한 계정의 Claude Desktop이 이미 열려 있습니다. 기존 창을 유지합니다.");
-                if(row.Who!=user || !profiles.SequenceEqual(settings.Profiles) || settings.Share!=share ||
+                if(row.Who!=user || !profiles.SequenceEqual(settings.Profiles) || DesktopSharing!=share ||
                     !targets.All(d=>d.Matches() && d.Ordinary()))
                     throw new InvalidOperationException("계정 또는 공유 설정이 변경되어 전환을 중단했습니다.");
             }

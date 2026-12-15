@@ -50,6 +50,9 @@ internal sealed class AccountRow : Border
     public Profile Profile { get; set; }
     public Identity? Who { get; private set; }
     public List<WindowLimit> Limits { get; private set; } = [];
+    public List<ResetGrant>? Grants { get; private set; }
+    readonly ContentControl resetReading=new() {HorizontalAlignment=HorizontalAlignment.Left,
+        VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(10,0,0,0)};
     public DateTimeOffset? Checked { get; private set; }
     public string? Error { get; private set; }
     public bool NeedsLogin { get; private set; }
@@ -59,6 +62,7 @@ internal sealed class AccountRow : Border
     public bool SessionBusy { get; set; }
     public bool OwnsSession { get; set; }
     public bool DesktopRunning { get; set; }
+    public bool TerminalMode { get; set; }
     public bool Resume { get; set; }
     public bool NoCli { get; set; }
     public bool Duplicate { get; set; }
@@ -86,6 +90,7 @@ internal sealed class AccountRow : Border
         MinHeight = 118;
         Child = columns;
         foreach (var weight in new []{1.23, 1.0, 1.0, 1.0}) columns.ColumnDefinitions.Add(new() { Width = new GridLength(weight, GridUnitType.Star) });
+        columns.ColumnDefinitions.Add(new() { Width = new GridLength(150) });
         columns.ColumnDefinitions.Add(new() { Width = new GridLength(137) });
         identity.Margin = new Thickness(21, 15, 6, 15);
         identity.VerticalAlignment = VerticalAlignment.Center;
@@ -100,7 +105,9 @@ internal sealed class AccountRow : Border
             columns.Children.Add(slot);
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,0,0,0) };
-        Grid.SetColumn(buttons,4);
+        Grid.SetColumn(resetReading,4);
+        columns.Children.Add(resetReading);
+        Grid.SetColumn(buttons,5);
         buttons.Children.Add(Run);
         ToolTipService.SetShowOnDisabled(Run,true);
         buttons.Children.Add(More);
@@ -122,11 +129,44 @@ internal sealed class AccountRow : Border
         Who = data.User;
         Error = data.Error;
         NeedsLogin = data.LoginNeeded;
+        if(!keep || data.Grants!=null)Grants=data.Grants;
         if (!keep)
         {
             Limits = data.Limits;
             Checked = data.Limits.Count > 0 ? now : null;
         }
+    }
+
+    void PaintResets(DateTimeOffset now,bool remaining,bool stale)
+    {
+        var inventory=Grants;
+        var panel=new StackPanel {Width=129};
+        string tip;
+        if(inventory==null)
+        {
+            panel.Children.Add(Ui.Text(Who==null ? "—" : Busy ? "조회 중…" : "정보 없음",13,Sub));
+            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "초기화권 목록을 확인할 수 없습니다. 새로고침하거나 Claude 설정의 사용량에서 확인하세요.";
+        }
+        else
+        {
+            var (count,earliest)=ResetGrant.Summary(inventory,now);
+            panel.Children.Add(Ui.Text(count+"장",22,count==0 || stale ? Sub : "#5542AE",true));
+            if(count!=0)
+            {
+                string caption=earliest is not {} end ? "만료 시각 미제공" : remaining ?
+                    LimitTime.Duration(end,now,true) : LimitTime.Calendar(end,now)+" 만료";
+                var expiry=Ui.Text(caption,remaining ? 13 : 12,earliest<=now.AddDays(1) ? "#A14916" : Sub);
+                expiry.Margin=new Thickness(0,6,0,0);
+                expiry.TextWrapping=TextWrapping.Wrap;
+                panel.Children.Add(expiry);
+            }
+            tip="초기화권 "+count+"장"+(stale ? " · 이전 조회 값" : "");
+            foreach(var g in inventory.Where(g=>g.Current(now)).OrderBy(g=>g.Ends??DateTimeOffset.MaxValue))
+                tip+="\n"+g.Count+"장  ·  "+(g.Ends is {} at ? at.LocalDateTime.ToString("yyyy-MM-dd HH:mm")+" 만료" : "만료 시각 미제공");
+        }
+        resetReading.Content=panel;
+        resetReading.ToolTip=tip;
+        AutomationProperties.SetName(resetReading,Profile.Label+" "+tip);
     }
 
     public void Paint(DateTimeOffset now, bool showRemaining)
@@ -161,6 +201,7 @@ internal sealed class AccountRow : Border
         detail.ToolTip = line + "\n" + Profile.Directory;
         identity.Children.Add(detail);
         bool stale = Error != null || NoCli;
+        PaintResets(now,showRemaining,stale);
         string state = SigningIn ? "로그인 중…" : Launching ? "실행 준비 중…" :
             Busy ? "한도 확인 중…" : NoCli ? "CLI 경로를 설정하세요" :
             Error != null ? Error : Duplicate ? "같은 계정이 이미 연결됨" :
@@ -204,11 +245,13 @@ internal sealed class AccountRow : Border
             launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
                 Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
         string action=SigningIn ? "인증 중" : login ? "로그인" : Launching ? "준비 중" :
-            OwnsSession ? "터미널" : Resume ? "이어서" : DesktopRunning ? "새 창" : "실행";
+            OwnsSession ? "터미널" : Resume ? "이어서" : !TerminalMode && DesktopRunning ? "새 창" : "실행";
         launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
-        Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." :
-            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : " 계정으로 전환 · 기존 Desktop 종료 후 세션 공유 설정에 따라 동기화하고 열기");
+        Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ?
+            (TerminalMode && Resume ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." : "실행 준비 중입니다.") :
+            Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : TerminalMode ? " 계정으로 새 터미널 실행" :
+            " 계정으로 전환 · 기존 Desktop 종료 후 세션 공유 설정에 따라 동기화하고 열기");
         Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
         More.IsEnabled = !SigningIn && !Launching;
         AutomationProperties.SetName(Run, (string)Run.ToolTip);
@@ -239,7 +282,9 @@ internal sealed class AccountRow : Border
         }
         box.Children.Add(line);
         box.Children.Add(new Strip(expired ? 0 : v.Left,bar){ Height=9, Margin=new Thickness(0,6,0,7) });
-        box.Children.Add(Ui.Text(reset,showRemaining ? 13 : 12,Sub));
+        var resetLabel=Ui.Text(reset,showRemaining ? 13 : 12,Sub);
+        resetLabel.TextWrapping=TextWrapping.Wrap;
+        box.Children.Add(resetLabel);
         string text = (v.Name=="" ? "" : v.Name+"\n") + (expired ? "재확인 필요" : "잔여 " + left) +
             (v.Resets is { } dt ? "\n" + dt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss") + " 초기화" + (expired ? "" : " ("+after+")") : "") +
             (stale ? "\n마지막 확인 시점의 값입니다." : "");
