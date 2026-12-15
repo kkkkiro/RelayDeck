@@ -24,6 +24,18 @@ internal static class ResetWebChecks
             ResetWeb.Key(profile,Person with {Organization=""})==null && ResetWeb.Key(profile,Person with {Plan="team"})==null,
             "separate personal web profiles, independent of label, without exposing the email in paths");
         string url=Url(Person);
+        const string login="https://claude.ai/login";
+        const string provider="https://accounts.google.com/o/oauth2/auth";
+        check(ResetWeb.LoginPopup(true,true,login,"about:blank") &&
+            ResetWeb.LoginPopup(true,true,login,"") && ResetWeb.LoginPopup(true,true,login,provider) &&
+            ResetWeb.LoginPopup(true,true,login,"https://claude.ai/api/auth/google"),
+            "interactive Claude login can open the provider or its initial blank window");
+        check(!ResetWeb.LoginPopup(false,true,login,provider) && !ResetWeb.LoginPopup(true,false,login,provider) &&
+            !ResetWeb.LoginPopup(true,true,"https://claude.ai.example.org/login",provider) &&
+            !ResetWeb.LoginPopup(true,true,login,"http://accounts.google.com/") &&
+            !ResetWeb.LoginPopup(true,true,login,"https://accounts.google.com.invalid/") &&
+            !ResetWeb.LoginPopup(true,true,login,"javascript:alert(1)"),
+            "block unsolicited popup, untrusted scheme or host, and all background popups");
         check(ResetWeb.IsUsage(url,Person) && ResetWeb.IsUsage(url.Replace("/api/","/edge-api/"),Person) &&
             !ResetWeb.IsUsage(url.Replace("claude.ai","claude.ai.invalid"),Person) &&
             !ResetWeb.IsUsage(url.Replace("https","http"),Person) &&

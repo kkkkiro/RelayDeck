@@ -26,6 +26,17 @@ internal static class ResetWeb
     }
 
     static bool Secure(Uri uri)=>uri.Scheme=="https" && uri.IsDefaultPort && uri.UserInfo.Length==0;
+
+    internal static bool LoginPopup(bool setup,bool userInitiated,string source,string destination)
+    {
+        if(!setup || !userInitiated || !Uri.TryCreate(source,UriKind.Absolute,out var page) ||
+           !Secure(page) || page.Host!="claude.ai")return false;
+        // Some sign-in buttons open a blank window synchronously, then navigate it.
+        if(destination is "" or "about:blank")return true;
+        return Uri.TryCreate(destination,UriKind.Absolute,out var target) && Secure(target) &&
+            target.Host is "claude.ai" or "accounts.google.com" or "appleid.apple.com" or "account.apple.com";
+    }
+
     internal static bool IsUsage(string address,Identity who)=>TryOrganization(address,out var org) &&
         Guid.TryParse(who.Organization,out var expected) && org==expected;
 
@@ -135,7 +146,15 @@ internal static class ResetWeb
             browser.Settings.IsWebMessageEnabled=false;
             browser.Settings.AreDefaultContextMenusEnabled=false;
             browser.Settings.AreDefaultScriptDialogsEnabled=setup;
-            browser.NewWindowRequested+=(_,e)=>e.Handled=true;
+            // Preserve the page's native window.opener and its isolated profile.
+            // RelayDeck does not create OAuth URLs or access the provider window.
+            browser.NewWindowRequested+=(_,e)=>{
+                e.Handled=!LoginPopup(setup,e.IsUserInitiated,browser.Source,e.Uri);
+                if(setup && !e.Handled)
+                    note.Text="인증 창에서 로그인을 완료하세요. 창이 닫히면 자동으로 확인합니다.\nGoogle에서 이 브라우저를 허용하지 않으면 아래에서 이메일로 계속하세요.";
+                else if(setup && e.IsUserInitiated)
+                    note.Text="이 창에서 열 수 없는 링크입니다. 이메일로 계속하기를 선택하세요.";
+            };
             browser.DownloadStarting+=(_,e)=>e.Cancel=true;
             browser.PermissionRequested+=(_,e)=>e.State=CoreWebView2PermissionState.Deny;
             browser.NavigationStarting+=(_,e)=>{
