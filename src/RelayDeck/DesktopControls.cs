@@ -42,6 +42,7 @@ public partial class MainWindow
                     int count=matches.DistinctBy(d=>d.Data,StringComparer.OrdinalIgnoreCase).Count();
                     desktopStatus=!share ? "Desktop Code 세션 동기화 꺼짐" :
                         count!=profiles.Length ? $"Desktop 연결 {count}/{profiles.Length}개 · 계정과 조직을 확인하세요." :
+                        result.Conflicts>0 ? $"Desktop Code 세션 {result.Conflicts:N0}개에서 대화 기록 충돌" :
                         result.Errors>0 ? $"Desktop Code 세션 {result.Errors:N0}개 확인 필요" :
                         result.Pending>0 ? $"Desktop 종료 후 동기화 · {result.Pending:N0}건 대기" :
                         count<2 ? "Desktop 프로필을 2개 이상 연결하면 목록이 공유됩니다." :
@@ -125,8 +126,10 @@ public partial class MainWindow
                     if(written.Errors!=0 || written.Pending!=0)return written;
                     return sync.Sync(targets,false,token);
                 },token);
+                if(result.Conflicts!=0)
+                    throw new InvalidOperationException($"세션 {result.Conflicts:N0}개에서 이전 대화와 새 대화의 연결을 확인할 수 없습니다. 해당 기록을 덮어쓰지 않고 계정 전환을 중단했습니다.");
                 if(result.Pending!=0 || result.Errors!=0 || result.Shared!=result.Total)
-                    throw new InvalidOperationException("전체 세션 동기화를 완료하지 못해 선택한 계정을 열지 않았습니다.");
+                    throw new InvalidOperationException($"세션 동기화가 끝나지 않아 계정 전환을 중단했습니다.\n완료 {result.Shared:N0}/{result.Total:N0}개 · 대기 {result.Pending:N0}건 · 오류 {result.Errors:N0}건");
                 desktopStatus=$"Desktop Code · 세션 {result.Shared:N0}개 공유 중";
             }
             Validate();

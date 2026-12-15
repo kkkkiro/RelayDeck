@@ -1,8 +1,18 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RelayDeck;
 
 internal static class DesktopChecks
 {
+    public static int AuditSessions()
+    {
+        var settings=Preferences.Load(Preferences.Root);
+        var profiles=DesktopProfile.Find(settings.Profiles);
+        if(profiles.Count!=settings.Profiles.Count || profiles.Count==0)return 1;
+        var result=new DesktopSessions(Preferences.Root).Sync(profiles,false);
+        Console.WriteLine($"Read-only: {profiles.Count} profiles, {profiles.Count(p=>p.Open)} open. {result}");
+        return result.Errors==0 ? 0 : 3;
+    }
     public static int Audit()
     {
         var settings=Preferences.Load(Preferences.Root);
@@ -46,6 +56,84 @@ internal static class DesktopChecks
         }
         return DesktopProfile.Find(profiles,home,others);
     }
+    // Two profiles still point at the transcript before Desktop rewound the third.
+    internal static (string File,Guid Parent,Guid Child) Rewind(List<DesktopProfile> targets,string root)
+    {
+        var id="local_"+Guid.NewGuid();
+        var parent=Guid.NewGuid();
+        var child=Guid.NewGuid();
+        foreach(var profile in targets.Take(2))
+            File.WriteAllText(Path.Combine(profile.Cards,id+".json"),JsonSerializer.Serialize(new {
+                recordKind="ccd",sessionId=id,cliSessionId=parent,cwd=root,createdAt=10,lastActivityAt=101,
+                completedTurns=12,lastAssistantCliSessionId=parent,permissionMode="default",title="original"
+            }));
+        File.WriteAllText(Path.Combine(targets[2].Cards,id+".json"),JsonSerializer.Serialize(new {
+            recordKind="ccd",sessionId=id,cliSessionId=child,cwd=root,createdAt=10,lastActivityAt=200,
+            completedTurns=5,lastAssistantCliSessionId=child,permissionMode="acceptEdits",title="continued",
+            priorCliSessionIds=new[]{parent},priorCliSessionLeftAt=new Dictionary<Guid,long>{{parent,110}},
+            rewindEdges=new[]{new{id=Guid.NewGuid(),parent,child,at=100,forkPoint=Guid.NewGuid(),cwd=root}},
+            spawnSeed=new{localOnly=true}
+        }));
+        return (id+".json",parent,child);
+    }
+
+    static void CheckRewind(Action<bool,string> check,string root,List<DesktopProfile> targets)
+    {
+        var sync=new DesktopSessions(root);
+        var (file,parent,child)=Rewind(targets,root);
+        string PathFor(int index)=>Path.Combine(targets[index].Cards,file);
+        var original=File.ReadAllText(PathFor(0));
+        var latest=File.ReadAllText(PathFor(2));
+        check(sync.Sync(targets,false)==new DesktopSessions.Result(1,0,2,0,0) && File.ReadAllText(PathFor(0))==original,
+            "a verified Desktop rewind should be pending on two profiles, not an unrelated transcript conflict");
+        using(var locked=File.Open(Path.Combine(targets[1].Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets)==new DesktopSessions.Result(1,0,1,0,1) && File.ReadAllText(PathFor(1))==original,
+                "defer a verified rewind on an open profile");
+        check(sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,1) &&
+              new DesktopSessions(root).Sync(targets,false)==new DesktopSessions.Result(1,1,0,0,0),
+              "re-read after a partial rewind and confirm all three profiles converge");
+        using var json=JsonDocument.Parse(File.ReadAllText(PathFor(1)));
+        var row=json.RootElement;
+        check(row.GetProperty("cliSessionId").GetGuid()==child && row.GetProperty("lastAssistantCliSessionId").GetGuid()==child &&
+              row.GetProperty("priorCliSessionIds")[0].GetGuid()==parent && row.GetProperty("rewindEdges")[0].GetProperty("parent").GetGuid()==parent &&
+              row.GetProperty("priorCliSessionLeftAt").GetProperty(parent.ToString()).GetInt64()==110 &&
+              row.GetProperty("permissionMode").GetString()=="default" && !row.TryGetProperty("spawnSeed",out _) &&
+              File.ReadAllText(PathFor(2))==latest && Directory.EnumerateFiles(Path.Combine(root,"DesktopBackups"),file,SearchOption.AllDirectories)
+                  .Count(p=>File.ReadAllText(p)==original)==2,"rewind keeps history, target permissions, backups and the source record");
+        File.WriteAllText(PathFor(0),original);
+        File.WriteAllText(PathFor(1),original);
+        foreach(var field in new[]{"parent","rewindEdges","priorCliSessionIds","createdAt","cwd","priorCliSessionLeftAt","cycle","sibling"})
+        {
+            var invalid=JsonNode.Parse(latest)!.AsObject();
+            if(field=="parent")invalid["rewindEdges"]![0]!["parent"]=Guid.NewGuid();
+            else if(field=="createdAt")invalid[field]=11;
+            else if(field=="cwd")invalid[field]=Path.Combine(root,"other-project");
+            else if(field=="priorCliSessionLeftAt")invalid[field]![parent.ToString()]=90;
+            else if(field=="cycle")invalid["rewindEdges"]!.AsArray().Add(new JsonObject{["parent"]=child,["child"]=parent});
+            else if(field=="sibling")
+            {
+                var common=Guid.NewGuid();
+                invalid["rewindEdges"]![0]!["parent"]=common;
+                invalid["rewindEdges"]!.AsArray().Add(new JsonObject{["parent"]=common,["child"]=parent});
+            }
+            else invalid.Remove(field);
+            File.WriteAllText(PathFor(2),invalid.ToJsonString());
+            var result=new DesktopSessions(root).Sync(targets);
+            check(result.Errors==1 && result.Conflicts==1 && result.Written==0 && File.ReadAllText(PathFor(0))==original &&
+                File.ReadAllText(PathFor(1))==original,"preserve unverified or independently updated transcripts for "+field);
+        }
+        var chain=JsonNode.Parse(latest)!.AsObject();
+        var next=Guid.NewGuid();
+        chain["cliSessionId"]=next;
+        chain["lastAssistantCliSessionId"]=next;
+        chain["priorCliSessionIds"]!.AsArray().Add(child);
+        chain["priorCliSessionLeftAt"]![child.ToString()]=160;
+        chain["rewindEdges"]!.AsArray().Add(new JsonObject{["parent"]=child,["child"]=next});
+        File.WriteAllText(PathFor(2),chain.ToJsonString());
+        check(sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,2) &&
+            JsonNode.Parse(File.ReadAllText(PathFor(0)))!["cliSessionId"]!.GetValue<Guid>()==next &&
+            sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,0),"follow multiple rewinds once without rewriting the same records");
+    }
     public static void Run(Action<bool,string> check)
     {
         var root=Directory.CreateDirectory(Path.GetFullPath("artifacts/Checks/Desktop "+Guid.NewGuid().ToString("N")[..8])).FullName;
@@ -84,6 +172,7 @@ internal static class DesktopChecks
         check(sync.Sync(targets).Errors==1,"block conflicting transcript IDs");
         File.WriteAllText(Path.Combine(a.Cards,"deleted_"+id),"1");
         check(sync.Sync(targets).Total==0 && File.Exists(PathFor(b)),"never resurrect or propagate a deletion");
+        CheckRewind(check,root,targets);
         File.WriteAllText(Path.Combine(c.Data,"config.json"),"{}");
         check(sync.Sync(targets).Errors>0 && !c.Matches(),"logged-out or replaced account cannot participate");
     }

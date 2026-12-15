@@ -7,10 +7,11 @@ namespace RelayDeck;
 // Copy only session metadata. Never copy login state, permissions, MCP settings, or scheduled tasks.
 internal sealed class DesktopSessions(string storageRoot)
 {
-    internal readonly record struct Result(int Total,int Shared,int Pending,int Errors,int Written);
-    sealed record Card(string File,long Size,DateTime Stamp,Guid Conversation,long Activity,long Turns,long TitleAt,bool Archived);
+    internal readonly record struct Result(int Total,int Shared,int Pending,int Errors,int Written,int Conflicts=0);
+    sealed record Card(string File,long Size,DateTime Stamp,Guid Conversation,long Activity,long Turns,long TitleAt,bool Archived,
+        long Created,string Cwd);
     readonly Dictionary<string,Card> cache=new(StringComparer.OrdinalIgnoreCase);
-    static readonly string[] Location=["recordKind","sessionId","cliSessionId","cwd","originCwd","worktreePath",
+    static readonly string[] Location=["recordKind","sessionId","cwd","originCwd","worktreePath",
         "worktreeName","sourceBranch","branch","createdAt","model","effort","isArchived","archiveSetAtMs"];
     static readonly string[] Progress=["lastActivityAt","lastTurnEdgeAt","lastFocusedAt","completedTurns",
         "lastAssistantUuid","lastAssistantCliSessionId","latestUserFrameAt"];
@@ -32,9 +33,53 @@ internal sealed class DesktopSessions(string storageRoot)
         if(row.Str("sessionId")!=Path.GetFileNameWithoutExtension(f.Name) || row.Str("recordKind") is not ("" or "ccd") ||
             !Guid.TryParse(row.Str("cliSessionId"),out var id) || id==Guid.Empty)throw new InvalidDataException();
         return cache[f.FullName]=new(f.FullName,f.Length,f.LastWriteTimeUtc,id,Number(row,"lastActivityAt"),
-            Number(row,"completedTurns"),Number(row,"titleSetAtMs"),row.Field("isArchived").ValueKind==JsonValueKind.True);
+            Number(row,"completedTurns"),Number(row,"titleSetAtMs"),row.Field("isArchived").ValueKind==JsonValueKind.True,
+            Number(row,"createdAt"),row.Str("cwd"));
     }
     static bool ReadFailure(Exception ex)=>DesktopProfile.FileError(ex) || ex is InvalidDataException or InvalidOperationException;
+
+    // A rewind keeps the Desktop session ID but moves the active transcript to a new ID.
+    // Only follow the chain ending at the current transcript. A prior ID alone could be a sibling branch.
+    static bool VerifiedRewind(Card source,IEnumerable<Card> copies)
+    {
+        if(source.Created<=0 || string.IsNullOrWhiteSpace(source.Cwd) || !Current(source))return false;
+        using var doc=JsonDocument.Parse(File.ReadAllBytes(source.File));
+        var row=doc.RootElement;
+        var prior=row.Field("priorCliSessionIds");
+        var edges=row.Field("rewindEdges");
+        var left=row.Field("priorCliSessionLeftAt");
+        if(prior.ValueKind!=JsonValueKind.Array || edges.ValueKind!=JsonValueKind.Array ||
+           left.ValueKind!=JsonValueKind.Object || !Guid.TryParse(row.Str("cliSessionId"),out var head) ||
+           head!=source.Conversation)return false;
+        var ids=new HashSet<Guid>();
+        foreach(var item in prior.EnumerateArray())
+        {
+            if(item.ValueKind!=JsonValueKind.String || !item.TryGetGuid(out var id) || id==Guid.Empty)return false;
+            ids.Add(id);
+        }
+        var parents=new Dictionary<Guid,Guid>();
+        foreach(var edge in edges.EnumerateArray())
+        {
+            if(!Guid.TryParse(edge.Str("parent"),out var parent) || parent==Guid.Empty ||
+               !Guid.TryParse(edge.Str("child"),out var child) || child==Guid.Empty ||
+               !parents.TryAdd(child,parent))return false;
+        }
+        var ancestors=new HashSet<Guid>();
+        while(parents.TryGetValue(head,out var previous))
+        {
+            if(!ancestors.Add(previous))return false;
+            head=previous;
+        }
+        foreach(var old in copies)
+        {
+            if(old.Conversation==source.Conversation)continue;
+            long leftAt=Number(left,old.Conversation.ToString("D"));
+            if(!ancestors.Contains(old.Conversation) || !ids.Contains(old.Conversation) ||
+                old.Created!=source.Created || !string.Equals(old.Cwd,source.Cwd,StringComparison.OrdinalIgnoreCase) ||
+                old.Activity<=0 || old.Activity>=source.Activity || old.Activity>leftAt || leftAt>source.Activity)return false;
+        }
+        return Current(source);
+    }
 
     public Result Sync(IEnumerable<DesktopProfile> accounts,bool apply=true,CancellationToken token=default)
     {
@@ -43,7 +88,7 @@ internal sealed class DesktopSessions(string storageRoot)
         var groups=new Dictionary<string,Dictionary<DesktopProfile,Card>>(StringComparer.OrdinalIgnoreCase);
         var excluded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        int errors=0,shared=0,pending=0,written=0;
+        int errors=0,shared=0,pending=0,written=0,conflicts=0;
         foreach(var target in targets)
         {
             try
@@ -75,8 +120,15 @@ internal sealed class DesktopSessions(string storageRoot)
         {
             token.ThrowIfCancellationRequested();
             if(excluded.Contains(name))continue;
-            if(rows.Values.Select(r=>r.Conversation).Distinct().Count()!=1){errors++;continue;}
             var newest=rows.Values.OrderByDescending(r=>r.Activity).ThenByDescending(r=>r.Turns).ThenByDescending(r=>r.TitleAt).First();
+            if(rows.Values.Any(r=>r.Conversation!=newest.Conversation))
+            {
+                try
+                {
+                    if(!VerifiedRewind(newest,rows.Values)){errors++;conflicts++;continue;}
+                }
+                catch(Exception e) when(ReadFailure(e)){errors++;continue;}
+            }
             bool complete=true;
             foreach(var target in targets)
             {
@@ -93,7 +145,7 @@ internal sealed class DesktopSessions(string storageRoot)
             }
             if(complete)shared++;
         }
-        return new(groups.Keys.Count(k=>!excluded.Contains(k)),shared,pending,errors,written);
+        return new(groups.Keys.Count(k=>!excluded.Contains(k)),shared,pending,errors,written,conflicts);
     }
 
     static JsonObject Load(string path)=>JsonNode.Parse(File.ReadAllBytes(path))?.AsObject() ?? throw new InvalidDataException();
@@ -114,6 +166,12 @@ internal sealed class DesktopSessions(string storageRoot)
             row["sessionPermissionUpdates"]=new JsonArray();
             row["alwaysAllowedReasons"]=new JsonArray();
             row["spawnSeed"]=new JsonObject();
+        }
+        if(old==null || source.Conversation!=old.Conversation)
+        {
+            // Carry the rewind evidence with the head so a partially completed sync can resume.
+            foreach(var field in new[]{"cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges"})Copy(field);
+            if(old!=null)foreach(var field in Progress)row.Remove(field);
         }
         foreach(var field in Progress)Copy(field);
         if(old==null || source.TitleAt>=old.TitleAt)

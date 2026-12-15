@@ -160,11 +160,13 @@ internal static class RelaySmoke
                     using var first=Open(0);
                     using var other=Open(2);
                     await Wait(()=>targets[0].Open && targets[2].Open);
+                    var (file,_,child)=DesktopChecks.Rewind(targets,root);
                     rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Wait(()=>File.Exists(Path.Combine(root,"ordered")));
-                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==2))
+                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==3 &&
+                        File.ReadAllText(Path.Combine(d.Cards,file)).Contains(child.ToString())))
                         throw new Exception("target opened before both exits and final sync");
-                    File.WriteAllText(report,"Both old apps exited, both final writes reached all profiles before B launched\nPASS\n");
+                    File.WriteAllText(report,"Both old apps exited, final writes and rewind reached all profiles before B launched\nPASS\n");
                     app.Shutdown(0);return;
                 }
                 Toggle(false);
@@ -387,7 +389,7 @@ internal static class RelaySmoke
             }
             var target=Path.Combine(root,"DesktopProfiles","account2");
             if(args.Length!=1 || args[0]!="--user-data-dir="+target ||
-                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=2)return 10;
+                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=3)return 10;
             File.WriteAllText(Path.Combine(root,"ordered"),"");
             return 0;
         }
