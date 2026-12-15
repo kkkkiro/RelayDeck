@@ -72,9 +72,9 @@ internal sealed partial class Dialog : Window
     public static Profile? Edit(MainWindow owner, Preferences pref, Profile? old, out LoginMode? loginMode)
     {
         var d = new Dialog(owner, old==null ? "계정 추가" : "계정 이름 변경",old==null ? "추가 후 로그인" : "저장");
+        var reminder=Ui.Text("",14,"#2448A6",bold:true);
         if(old==null)
         {
-            var reminder=Ui.Text("등록할 계정으로 Claude Desktop에 먼저 로그인해 주세요.",14,"#2448A6",bold:true);
             reminder.TextWrapping=TextWrapping.Wrap;
             reminder.TextTrimming=TextTrimming.None;
             d.body.Children.Add(new Border {
@@ -108,9 +108,24 @@ internal sealed partial class Dialog : Window
             modes.Children.Add(privateWindow);
             login.Children.Add(modes);
             var note=Info("");
-            void DescribeLogin() => note.Text=privateWindow.IsChecked==true
-                ? "시크릿 창에서도 Claude Desktop과 같은 계정으로 로그인하세요. 일반 창의 로그인 상태는 유지됩니다."
-                : "‘Google로 계속하기’를 눌러 Claude Desktop과 같은 계정을 선택하세요.\n다른 계정으로 연결되면 ‘••• → 시크릿 창에서 로그인’을 누르세요.";
+            void DescribeLogin()
+            {
+                if(link.IsChecked==true)
+                {
+                    reminder.Text="기존 설정 폴더를 연결할 때는 웹 로그인이 필요 없습니다.";
+                    return;
+                }
+                if(privateWindow.IsChecked==true)
+                {
+                    reminder.Text="‘추가 후 로그인’을 누른 뒤 시크릿 창에서 로그인해 주세요.";
+                    note.Text="‘Google로 계속하기’를 누르면 Gmail 계정을 선택할 수 있습니다.\n일반 창의 로그인 상태는 유지됩니다.";
+                }
+                else
+                {
+                    reminder.Text="등록할 계정으로 Claude 웹(claude.ai)에 먼저 로그인해 주세요.";
+                    note.Text="일반 창에서는 Claude 웹에 로그인된 계정이 연동됩니다.\n다른 계정이 로그인되어 있다면 ‘시크릿 창’을 선택하세요.";
+                }
+            }
             regular.Checked+=(_,_)=>DescribeLogin();
             privateWindow.Checked+=(_,_)=>DescribeLogin();
             DescribeLogin();
@@ -118,15 +133,17 @@ internal sealed partial class Dialog : Window
             d.body.Children.Add(login);
             d.body.Children.Add(link);
             d.body.Children.Add(row);
-            var pathNote=Info("Claude Desktop과 같은 계정으로 로그인한 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.");
+            var pathNote=Info("등록할 계정으로 로그인한 Claude Code 설정 폴더를 선택하세요. 프로젝트의 .claude 폴더는 계정용이 아닙니다.");
             pathNote.Visibility=Visibility.Collapsed;
             d.body.Children.Add(pathNote);
             link.Checked+=(_,_)=>{
+                DescribeLogin();
                 login.Visibility=Visibility.Collapsed;
                 row.Visibility=pathNote.Visibility=Visibility.Visible;
                 d.accept.Content="연결";
             };
             link.Unchecked+=(_,_)=>{
+                DescribeLogin();
                 login.Visibility=Visibility.Visible;
                 row.Visibility=pathNote.Visibility=Visibility.Collapsed;
                 d.accept.Content="추가 후 로그인";

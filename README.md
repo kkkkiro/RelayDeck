@@ -11,7 +11,7 @@ RelayDeck 1.7 Desktop은 계정별 실행 상태와 잔여 한도를 표시하�
 Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10)이 필요합니다.
 
 1. `RelayDeck.exe`를 실행합니다. 기본 Claude Code 설정 폴더가 있으면 자동으로 연결됩니다.
-2. **등록할 계정으로 Claude Desktop에 먼저 로그인하세요.** RelayDeck의 **계정 추가**에서 표시 이름을 입력하고 **추가 후 로그인**을 누릅니다. 브라우저에서도 Claude Desktop과 같은 계정을 선택하세요.
+2. **등록할 계정으로 [Claude 웹(claude.ai)](https://claude.ai)에 먼저 로그인하세요.** RelayDeck의 **계정 추가**에서 표시 이름을 입력하고 **추가 후 로그인**을 누릅니다. **일반 창**에서는 브라우저의 Claude 웹 계정이 연동됩니다.
 3. **세션 공유**를 켜고 원하는 계정의 **실행** 또는 **새 창**을 누르세요. 등록된 기존 Desktop 창이 트레이까지 종료되면 전체 Code 목록을 동기화하고 선택한 계정만 엽니다. Code 탭에서 이어갈 세션을 고르세요.
 
 Chrome에 이미 Claude가 로그인되어 있으면 계정 선택을 건너뛸 수 있습니다. 기존 로그인을 유지한 채 다른 계정을 추가하려면 **시크릿 창**을 선택하세요. 이미 등록한 행에서는 **••• → 시크릿 창에서 로그인**을 사용하세요. 시크릿 창은 이번 로그인에만 적용됩니다. [계정 추가 화면과 사용법](docs/guide.md#시작하기)

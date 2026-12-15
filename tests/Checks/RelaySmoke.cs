@@ -224,7 +224,7 @@ internal static class RelaySmoke
         window.Loaded+=(_,_)=>{
             try
             {
-                const string reminder="등록할 계정으로 Claude Desktop에 먼저 로그인해 주세요.";
+                const string reminder="등록할 계정으로 Claude 웹(claude.ai)에 먼저 로그인해 주세요.";
                 if(mode=="rename")
                 {
                     var row=(AccountRow)window.Rows.Children[1];
@@ -277,9 +277,18 @@ internal static class RelaySmoke
                         fields[0].Text="두 번째 계정";
                         var modes=Find<RadioButton>(dialog).Where(r=>r.GroupName=="LoginWindow").ToList();
                         var link=Find<CheckBox>(dialog).Single();
+                        var notice=Find<TextBlock>(dialog).SingleOrDefault(t=>t.Text==reminder);
                         normalDefault=link.IsChecked==false && modes.Count==2 && modes[0].IsChecked==true &&
-                            modes[1].IsChecked==false && Find<TextBlock>(dialog).Any(t=>t.Text.Contains("Google로 계속하기"));
+                            modes[1].IsChecked==false && notice!=null &&
+                            Find<TextBlock>(dialog).Any(t=>t.Text.Contains("Claude 웹에 로그인된 계정이 연동됩니다"));
                         if(choice==LoginMode.Private)modes[1].IsChecked=true;
+                        if(choice==LoginMode.Regular)
+                        {
+                            modes[1].IsChecked=true;
+                            modes[0].IsChecked=true;
+                            link.IsChecked=true;
+                            link.IsChecked=false;
+                        }
                         if(choice==null)
                         {
                             link.IsChecked=true;
@@ -287,14 +296,20 @@ internal static class RelaySmoke
                         }
                         dialog.UpdateLayout();
                         modeVisible=modes.All(r=>r.IsVisible==choice.HasValue);
-                        var notice=Find<TextBlock>(dialog).SingleOrDefault(t=>t.Text==reminder);
-                        reminderAboveName=notice?.IsVisible==true &&
+                        var expectedNotice=choice switch {
+                            LoginMode.Private => "시크릿 창에서 로그인",
+                            LoginMode.Regular => reminder,
+                            _ => "웹 로그인이 필요 없습니다"
+                        };
+                        reminderAboveName=notice?.IsVisible==true && notice.Text.Contains(expectedNotice) &&
+                            !Find<TextBlock>(dialog).Any(t=>t.IsVisible && t.Text.Contains("Claude Desktop")) &&
                             notice.TranslatePoint(new Point(0,notice.ActualHeight),dialog).Y < fields[0].TranslatePoint(new Point(),dialog).Y;
                         if(choice==LoginMode.Regular)Capture(dialog,"add-account.png");
+                        if(choice==LoginMode.Private)Capture(dialog,"add-private.png");
                         Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }),System.Windows.Threading.DispatcherPriority.Loaded);
                     var profile=Dialog.Edit(window,opts,null,out var chosen);
-                    if(!reminderAboveName)throw new Exception("Missing Desktop sign-in reminder above account name for "+choice);
+                    if(!reminderAboveName)throw new Exception("Wrong account setup instructions above account name for "+choice);
                     if(!normalDefault || !modeVisible || choice!=chosen || profile==null ||
                         !Directory.Exists(profile.Directory) || (chosen==null)!=Preferences.Same(profile.Directory,opts.Folder))
                         throw new Exception("wrong login choice or default for "+choice);
