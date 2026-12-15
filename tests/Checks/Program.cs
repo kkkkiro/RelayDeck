@@ -86,13 +86,17 @@ internal static class Program
             }
             if (args is ["activity"])
             {
-                var profiles=Preferences.Load(Preferences.Root).Profiles;
+                var prefs=Preferences.Load(Preferences.Root);
+                var profiles=prefs.Profiles;
                 var mapped=DesktopProfile.Find(profiles,requireCards:false);
                 Console.WriteLine($"Matched {mapped.Count}, locked {mapped.Count(d=>d.Open)}");
                 var detector=new DesktopExit.Activity();
                 var live=detector.Scan(mapped,null);
                 var active=profiles.Select((p,i)=>live.Contains(p.Directory) ? i+1 : 0).Where(i=>i>0);
                 Console.WriteLine($"Registered {profiles.Count}, Desktop open {live.Count}, rows {string.Join(',',active)}");
+                var terminals=SessionActivity.TerminalOwners(prefs,SessionActivity.Scan(profiles.ToArray(),live).Terminals);
+                var rows=profiles.Select((p,i)=>terminals.Contains(p.Directory) ? i+1 : 0).Where(i=>i>0).ToArray();
+                Console.WriteLine($"Terminal accounts {rows.Length}, rows {string.Join(',',rows)}");
                 if(mapped.Count(d=>d.Open)!=live.Count)return 2;
                 // A switch clears the PID cache. Repeat the Windows lookup on
                 // worker threads while keeping the user's real Desktop open.
@@ -432,8 +436,9 @@ internal static class Program
         using var proc=System.Diagnostics.Process.GetCurrentProcess();
         var file=Path.Combine(folder,proc.Id+".json");
         var birth=proc.StartTime.ToFileTimeUtc();
-        void Marker(string kind,long start,int pid)=>File.WriteAllText(file,System.Text.Json.JsonSerializer.Serialize(
-            new {pid,kind,procStart=start.ToString(),entrypoint="claude-desktop",status="working"}));
+        void Marker(string kind,long start,int pid,string entrypoint="claude-desktop",string? parentSessionId=null)=>
+            File.WriteAllText(file,System.Text.Json.JsonSerializer.Serialize(
+                new {pid,kind,procStart=start.ToString(),entrypoint,status="working",parentSessionId}));
         File.WriteAllText(file,"{");
         Assert(SessionActivity.Discover([a,b]).Count==0,"skip incomplete and missing session metadata");
         Marker("sdk",birth,proc.Id);
@@ -449,13 +454,30 @@ internal static class Program
         var s=new Conversation {Origin=b.Directory,Folder=root};
         s.Track(proc,a);
         var options=new Preferences {Profiles=[a,b],Conversations=[s]};
+        HashSet<string> External()=>SessionActivity.TerminalOwners(new(),SessionActivity.Scan([a,b],[]).Terminals);
+        Assert(External().Count==0,"Desktop markers cannot light up terminal rows");
+        foreach(var entry in new[]{"sdk-cli","claude-vscode","unknown"})
+        {
+            Marker("interactive",birth,proc.Id,entry);
+            Assert(External().Count==0,entry+" is not an interactive CLI");
+        }
+        Marker("interactive",birth,proc.Id,"cli","parent");
+        Assert(External().Count==0,"child sessions are not standalone terminals");
+        Marker("interactive",birth,proc.Id,"cli");
+        Assert(External().SetEquals([a.Directory]),"live interactive CLI counts even when launched separately");
+        Assert(SessionActivity.TerminalOwners(options,[]).SetEquals([a.Directory]),"a running unselected conversation is included");
         Assert(s.Running() && s.RunningProfile==a.Directory,"track the shared terminal separately");
         var apps=new DesktopExit.Activity();
         Assert(apps.Scan([],null).Count==0,"a marker and tracked terminal cannot assert Desktop ownership");
         s.Track(proc,b);
+        Assert(SessionActivity.TerminalOwners(options,SessionActivity.Scan([a,b],[]).Terminals).SetEquals([b.Directory]),
+            "current terminal account takes precedence over an old marker");
         Assert(s.Running() && s.RunningProfile==b.Directory,"terminal transfer takes precedence over old metadata");
         s.StartUtc++;
         Assert(!s.Running(),"expired tracked session is inactive");
+        Assert(SessionActivity.TerminalOwners(options,[]).Count==0,"PID reuse cannot create a running badge");
+        s.StartUtc=0;
+        Assert(SessionActivity.TerminalOwners(options,[]).Count==0,"unverified birth time cannot create a running badge");
         var independent=new RunningTerminal();
         independent.Track(proc,a);
         options.Independent.Add(independent);
@@ -506,17 +528,17 @@ internal static class Program
             {
                 var owner=(AccountRow)win.Rows.Children[2];
                 var origin=(AccountRow)win.Rows.Children[0];
-                Assert(owner.DesktopRunning && Labels(owner).Contains("● 실행 중") && !owner.Run.IsEnabled &&
-                    win.RunningLabel.Text.Contains(owner.Profile.Label),"Desktop owner highlighted in table and header");
-                Assert(!origin.DesktopRunning && origin.OwnsSession && !Labels(origin).Contains("● 실행 중") && !origin.Run.IsEnabled &&
-                    !win.RunningLabel.Text.Contains(origin.Profile.Label),"active terminal stays locked without a Desktop badge");
+                Assert(!Labels(owner).Contains("● 실행 중") && !owner.Run.IsEnabled &&
+                    !win.RunningLabel.Text.Contains(owner.Profile.Label),"hide the Desktop owner in terminal mode");
+                Assert(origin.OwnsSession && Labels(origin).Contains("● 실행 중") && !origin.Run.IsEnabled &&
+                    win.RunningLabel.Text=="● 실행 중   "+origin.Profile.Label,"active terminal highlighted in the table and header");
             }
-            if(file=="calendar")Assert(win.RunningLabel.Text=="" && win.Rows.Children.Cast<AccountRow>().All(r=>!r.DesktopRunning),
+            if(file=="calendar")Assert(win.RunningLabel.Text=="" && win.Rows.Children.Cast<AccountRow>().All(r=>!r.RunningInMode),
                 "selecting a previous session does not imply it is running");
             if(file=="narrow")
             {
                 var item=(AccountRow)win.Rows.Children[1];
-                item.DesktopRunning=true;
+                item.RunningInMode=true;
                 item.Paint(t,true);
                 Assert(Labels(item).Contains("● 실행 중") && item.Run.IsEnabled,"open Desktop retains the launch action");
             }

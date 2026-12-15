@@ -5,14 +5,37 @@ namespace RelayDeck;
 
 internal static class SessionActivity
 {
-    internal readonly record struct Detected(bool Desktop,bool Working,bool Sdk);
+    internal readonly record struct Detected(int Pid,bool Desktop,bool Working,bool Sdk,bool Terminal);
 
     // A marker identifies a config folder, not the account billed by the service.
-    public static string OtherSdkFolders(Profile[] profiles,HashSet<string> open)
+    public static (Dictionary<int,string> Terminals,string OtherSdk) Scan(Profile[] profiles,HashSet<string> open)
     {
-        if(open.Count==0)return "";
-        return string.Join(", ",profiles.Where(p=>!open.Contains(p.Directory) &&
-            Discover([p]).Any(s=>s.Sdk && s.Working)).Select(p=>p.Label));
+        var terminals=new Dictionary<int,string>();
+        List<string> other=[];
+        foreach(var profile in profiles)
+        {
+            var markers=Discover([profile]);
+            if(open.Count!=0 && !open.Contains(profile.Directory) && markers.Any(m=>m.Sdk && m.Working))
+                other.Add(profile.Label);
+            foreach(var m in markers)
+            {
+                // Conflicting folders or a non-CLI marker for this PID cannot establish a terminal owner.
+                if(!m.Terminal || !terminals.TryAdd(m.Pid,profile.Directory))terminals[m.Pid]="";
+            }
+        }
+        return (terminals,string.Join(", ",other));
+    }
+
+    internal static HashSet<string> TerminalOwners(Preferences settings,Dictionary<int,string> markers)
+    {
+        var owners=new Dictionary<int,string>(markers);
+        // The active account of a resumed session may differ from the creator of the transcript.
+        foreach(var terminal in settings.Conversations.Concat<RunningTerminal>(settings.Independent))
+        {
+            if(terminal.Pid<=0 || string.IsNullOrEmpty(terminal.RunningProfile))continue;
+            if(terminal.Running(requireVerifiedStart:true))owners[terminal.Pid]=terminal.RunningProfile;
+        }
+        return owners.Values.Where(folder=>folder.Length!=0).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     // Markers help warn before shutdown. Their directory does not identify a Desktop account.
@@ -50,9 +73,11 @@ internal static class SessionActivity
                !number.TryGetInt32(out int id) || id!=pid || !long.TryParse(item.Str("procStart"),out long start))return null;
             using var process=Process.GetProcessById(pid);
             if(process.HasExited || process.StartTime.ToFileTimeUtc()!=start)return null;
-            bool desktop=item.Str("entrypoint")=="claude-desktop";
-            return new(desktop,item.Str("status") is "busy" or "working" or "running" or "waiting",
-                item.Str("entrypoint")=="sdk-cli");
+            string entry=item.Str("entrypoint");
+            bool terminal=entry=="cli" && item.Str("parentSessionId")=="" && item.Str("agentId")=="" &&
+                item.Field("isSidechain").ValueKind!=JsonValueKind.True;
+            return new(pid,entry=="claude-desktop",item.Str("status") is "busy" or "working" or "running" or "waiting",
+                entry=="sdk-cli",terminal);
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }

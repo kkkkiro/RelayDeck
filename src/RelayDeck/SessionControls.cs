@@ -98,24 +98,26 @@ public partial class MainWindow
     bool scanning;
     readonly DesktopExit.Activity desktopActivity=new();
     HashSet<string> openDesktops=new(StringComparer.OrdinalIgnoreCase);
+    Dictionary<int,string> terminalMarkers=[];
     string otherSdkFolders="";
 
     bool UpdateActivity()
     {
         var current=settings.TerminalMode ? settings.Current() : null;
-        string? owner=current?.Running()==true ? current.RunningProfile : null;
+        var active=settings.TerminalMode ? SessionActivity.TerminalOwners(settings,terminalMarkers) : openDesktops;
+        string? owner=current?.Running(requireVerifiedStart:true)==true ? current.RunningProfile : null;
         bool changed=false;
         List<string> names=[];
         foreach(var row in accounts)
         {
-            bool running=openDesktops.Contains(row.Profile.Directory);
+            bool running=active.Contains(row.Profile.Directory);
             bool selected=string.Equals(owner,row.Profile.Directory,StringComparison.OrdinalIgnoreCase);
-            if(row.DesktopRunning!=running || row.OwnsSession!=selected)changed=true;
-            row.DesktopRunning=running;
+            if(row.RunningInMode!=running || row.OwnsSession!=selected)changed=true;
+            row.RunningInMode=running;
             row.OwnsSession=selected;
             if(running)names.Add(row.Profile.Label);
         }
-        string label=names.Count==0 ? "" : (settings.TerminalMode ? "● Desktop 실행 중   " : "● 실행 중   ")+string.Join(", ",names);
+        string label=names.Count==0 ? "" : "● 실행 중   "+string.Join(", ",names);
         if(RunningLabel.Text!=label)
         {
             RunningLabel.Text=label;
@@ -131,12 +133,13 @@ public partial class MainWindow
         try
         {
             var profiles=settings.Profiles.ToArray();
-            var (result,other)=await Task.Run(()=>{
+            var (result,(terminals,other))=await Task.Run(()=>{
                 var open=desktopActivity.Scan(FindDesktops(profiles,requireCards:false),DesktopExecutable);
-                return (open,SessionActivity.OtherSdkFolders(profiles,open));
+                return (open,SessionActivity.Scan(profiles,open));
             });
             if(closed.IsCancellationRequested || !profiles.SequenceEqual(settings.Profiles))return;
             openDesktops=result;
+            terminalMarkers=terminals;
             bool warningChanged=otherSdkFolders!=other;
             otherSdkFolders=other;
             if(UpdateActivity() || warningChanged)Repaint();

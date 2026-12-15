@@ -16,9 +16,9 @@ internal class RunningTerminal
         try {StartUtc=proc.StartTime.ToUniversalTime().Ticks;} catch {StartUtc=0;}
         RunningProfile=profile.Directory;
     }
-    public bool Running()
+    public bool Running(bool requireVerifiedStart=false)
     {
-        if(Pid<=0) return false;
+        if(Pid<=0 || (requireVerifiedStart && StartUtc<=0)) return false;
         try
         {
             using var p=Process.GetProcessById(Pid);
@@ -26,7 +26,8 @@ internal class RunningTerminal
         }
         catch(ArgumentException){return false;}
         catch(InvalidOperationException){return false;}
-        catch(System.ComponentModel.Win32Exception){return true;}
+        // Retain the duplicate launch guard on access errors, but never display an unverified PID.
+        catch(System.ComponentModel.Win32Exception){return !requireVerifiedStart;}
     }
 }
 

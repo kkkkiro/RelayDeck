@@ -61,7 +61,7 @@ internal sealed class AccountRow : Border
     public bool Launching { get; set; }
     public bool SessionBusy { get; set; }
     public bool OwnsSession { get; set; }
-    public bool DesktopRunning { get; set; }
+    public bool RunningInMode { get; set; }
     public bool TerminalMode { get; set; }
     public bool Resume { get; set; }
     public bool NoCli { get; set; }
@@ -116,7 +116,7 @@ internal sealed class AccountRow : Border
 
     void Highlight()
     {
-        bool running=DesktopRunning;
+        bool running=RunningInMode;
         indicator.Visibility=running ? Visibility.Visible : Visibility.Collapsed;
         Background=running ? Ui.Brush(IsMouseOver ? "#E3F7F0" : "#EFFBF6") :
             IsMouseOver ? Ui.Brush("#F9FBFF") : Brushes.Transparent;
@@ -211,11 +211,11 @@ internal sealed class AccountRow : Border
         status.ToolTip = Error ?? state;
         if (Error != null && Checked == null) { status.TextWrapping = TextWrapping.Wrap; status.MaxHeight = 38; }
         var footer=new DockPanel {Margin=new Thickness(0,4,0,0)};
-        if(DesktopRunning)
+        if(RunningInMode)
         {
             var badge=Ui.Tag("● 실행 중","#07644E","#C9F2E4");
             badge.Margin=new Thickness(0,0,8,0);
-            string hint=$"{Profile.Label} · Claude Desktop 실행 중";
+            string hint=Profile.Label+(TerminalMode ? " · Claude Code 터미널 실행 중" : " · Claude Desktop 실행 중");
             badge.ToolTip=hint;
             AutomationProperties.SetName(badge,hint);
             footer.Children.Add(badge);
@@ -245,7 +245,7 @@ internal sealed class AccountRow : Border
             launch.Children.Add(new System.Windows.Shapes.Path { Data=Geometry.Parse("M1,1 L1,12 10,6.5 Z"),
                 Fill=Run.Foreground, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,7,0) });
         string action=SigningIn ? "인증 중" : login ? "로그인" : Launching ? "준비 중" :
-            OwnsSession ? "터미널" : Resume ? "이어서" : !TerminalMode && DesktopRunning ? "새 창" : "실행";
+            OwnsSession ? "터미널" : Resume ? "이어서" : !TerminalMode && RunningInMode ? "새 창" : "실행";
         launch.Children.Add(new TextBlock {Text=action, FontWeight=FontWeights.Bold });
         Run.Content = launch;
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ?

@@ -110,8 +110,8 @@ public partial class MainWindow : Window
         if(!settings.TerminalMode)
         {
             Item("기존 창 유지하고 열기",async ()=>await OpenDesktop(r,keepOpen:true),
-                ready && !opening && r.Who!=null && !r.DesktopRunning,
-                r.DesktopRunning ? "이 계정의 Claude Desktop이 이미 열려 있습니다." :
+                ready && !opening && r.Who!=null && !r.RunningInMode,
+                r.RunningInMode ? "이 계정의 Claude Desktop이 이미 열려 있습니다." :
                 DesktopSharing ? "저장된 Code 세션을 이 계정에 반영하고 엽니다. 같은 대화를 두 창에서 동시에 진행하지 마세요." :
                 "세션 공유가 꺼져 있어 동기화 없이 이 계정을 엽니다.");
             m.Items.Add(new Separator());

@@ -11,7 +11,7 @@
     <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
     <DebugType>none</DebugType>
     <NuGetAudit>false</NuGetAudit>
-    <Version>1.7.0-desktop.10</Version>
+    <Version>1.7.0-desktop.11</Version>
     <Description>Windows용 Claude Code 계정별 잔여 한도 확인 및 실행</Description>
     <ApplicationIcon Condition="Exists('Meter.ico')">Meter.ico</ApplicationIcon>
   </PropertyGroup>
