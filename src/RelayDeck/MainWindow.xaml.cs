@@ -91,6 +91,7 @@ public partial class MainWindow : Window
             else await OpenDesktop(r);
         };
         r.More.Click+=(_,_)=>AccountMenu(r).IsOpen=true;
+        r.ConnectResets=async ()=>await ManageResets(r,false);
         r.Paint(Now,settings.ShowRemainingTime);
         accounts.Add(r);
         Rows.Children.Add(r);
@@ -117,14 +118,24 @@ public partial class MainWindow : Window
             m.Items.Add(new Separator());
         }
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
+        if(ResetWeb.Key(r.Profile,r.Who) is {} key)
+        {
+            bool linked=settings.ResetWebProfiles.Contains(key);
+            Item(linked ? "초기화권 웹 다시 연결…" : "초기화권 자동 조회 연결…",
+                async ()=>await ManageResets(r,false),ready && cli!=null && r.Error==null,
+                "계정별로 한 번 연결하면 사용량 창을 직접 열지 않아도 됩니다.");
+            if(linked)Item("초기화권 연결 해제…",async ()=>await ManageResets(r,true),ready);
+        }
         bool canLogin=ready && cli!=null && !settings.Conversations.Any(s=>s.Pid>0 && s.RunningProfile==r.Profile.Directory);
         Item(r.Who!=null ? "다시 로그인…" : "로그인…",async ()=>await SignIn(r),canLogin);
         Item("시크릿 창에서 로그인…",async ()=>await SignIn(r,LoginMode.Private),canLogin);
         Item("계정 이름 변경…",()=>RenameAccount(r));
         m.Items.Add(new Separator());
-        Item("목록에서 제거…",()=>{
+        Item("목록에서 제거…",async ()=>{
             if(MessageBox.Show(this,"‘"+r.Profile.Label+"’ 계정을 목록에서 제거할까요?\n로그인과 대화 기록은 폴더에 남습니다.\n\n"+r.Profile.Directory,
                 "계정 제거",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+            if(ResetWeb.Key(r.Profile,r.Who) is {} key && settings.ResetWebProfiles.Contains(key))
+                await ManageResets(r,true,removing:true);
             settings.Profiles.Remove(r.Profile);
             settings.SwitchAccounts.Remove(RelayPolicy.Key(r.Profile,r.Who));
             foreach(var w in watches.Values.Where(w=>w.Profile==r.Profile).ToArray())Disarm(w.Session.Id);
@@ -258,7 +269,15 @@ public partial class MainWindow : Window
             try
             {
                 var result=await cli.Fetch(r.Profile,closed.Token);
-                if(testRoot==null && !switchingDesktop)
+                r.WebStatus=null;
+                if(testRoot==null && result.Grants==null && result.Error==null && result.User is {} user &&
+                   ResetWeb.Key(r.Profile,user) is {} key && settings.ResetWebProfiles.Contains(key))
+                {
+                    var read=await ResetWeb.Read(storageRoot,key,user,result.Limits,closed.Token);
+                    r.WebStatus=read.Status;
+                    if(read.Grants!=null)result=result with {Grants=read.Grants};
+                }
+                if(testRoot==null && !switchingDesktop && result.Grants==null)
                     result=await DesktopResets.Supplement(r.Profile,result,closed.Token);
                 if(!accounts.Contains(r)) return;
                 r.Update(result,Now);

@@ -20,6 +20,7 @@ obj/
 .credentials.json*
 dashboard.json*
 Profiles/
+ResetBrowser/
 *.jsonl
 *.log
 *.pfx

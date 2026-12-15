@@ -16,6 +16,7 @@ internal sealed class Preferences
     public bool PreferSoonestReset { get; set; }
     public HashSet<string> SwitchAccounts { get; set; } = [];
     public List<Profile> Profiles { get; set; } = [];
+    public HashSet<string> ResetWebProfiles { get; set; } = [];
     public bool Share { get; set; } = true;
     public List<Conversation> Conversations { get; set; } = [];
     public List<RunningTerminal> Independent { get; set; } = [];
@@ -51,6 +52,7 @@ internal sealed class Preferences
             return defaults;
         }
         var result = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file)) ?? throw new InvalidDataException();
+        result.ResetWebProfiles ??= [];
         if (result.Profiles == null || result.Folder == null || result.Executable == null ||
             result.Profiles.Any(p => p == null || string.IsNullOrWhiteSpace(p.Label) ||
                 string.IsNullOrWhiteSpace(p.Directory) || !Path.IsPathFullyQualified(p.Directory)))
@@ -127,7 +129,7 @@ internal readonly record struct ResetGrant(int Count,DateTimeOffset? Ends,DateTi
         var windows=clears.ValueKind==JsonValueKind.Array
             ? clears.EnumerateArray().Where(v=>v.ValueKind==JsonValueKind.String).Select(v=>v.GetString()).ToHashSet()
             : [];
-        var type=grant.Str("type").ToLowerInvariant();
+        var type=grant.Str("type").Trim().ToLowerInvariant().Replace('-','_');
         bool weekly=windows.Contains("seven_day"), session=windows.Contains("five_hour");
         // Fable grants can also be tagged "full" and replenish the session limit.
         if(grant.Field("gives_back_weekly").ValueKind==JsonValueKind.True ||
@@ -136,7 +138,7 @@ internal readonly record struct ResetGrant(int Count,DateTimeOffset? Ends,DateTi
             return "Fable";
         if(type=="full" || (weekly && session))return "전체";
         if(weekly || type is "weekly" or "seven_day")return "주간";
-        if(session || type is "five_hour" or "session" or "5h")return "5시간";
+        if(session || type is "five_hour" or "5_hour" or "session" or "5h")return "5시간";
         return "종류 미상";
     }
     public static (long Count, DateTimeOffset? Earliest) Summary(IEnumerable<ResetGrant> grants, DateTimeOffset now)
@@ -186,8 +188,13 @@ internal static class UsageLimits
         var result=new List<ResetGrant>();
         foreach(var row in rows.EnumerateArray())
         {
-            if(row.Field("paused").ValueKind==JsonValueKind.True)continue;
+            var paused=row.Field("paused").ValueKind;
+            if(paused==JsonValueKind.True)continue;
+            if(paused is not (JsonValueKind.False or JsonValueKind.Undefined))return null;
             if(Number(row.Field("resets_left")) is not {} count || count<0 || count>int.MaxValue || count!=Math.Truncate(count))return null;
+            var total=row.Field("resets_total");
+            if(total.ValueKind!=JsonValueKind.Undefined &&
+                (Number(total) is not {} max || max<count || max!=Math.Truncate(max)))return null;
             if(count==0)continue;
             var ends=row.Field("ends_at");
             var starts=row.Field("starts_at");
@@ -198,6 +205,18 @@ internal static class UsageLimits
             result.Add(new((int)count,until,from,ResetGrant.KindOf(row)));
         }
         return result;
+    }
+
+    // A separate snapshot must correspond to the same usage period as the
+    // signed-in CLI. It cannot replace the ordinary limit or login information.
+    internal static List<ResetGrant>? ReadInventory(JsonElement snapshot,IEnumerable<WindowLimit> current)
+    {
+        var inventory=snapshot.Field("cedar_ember");
+        if(inventory.Field("eligible").ValueKind!=JsonValueKind.True ||
+            current.FirstOrDefault(l=>l.Key=="week")?.Resets is not {} expected ||
+            ReadLimits(snapshot).FirstOrDefault(l=>l.Key=="week")?.Resets is not {} actual ||
+            expected.ToUnixTimeSeconds()!=actual.ToUnixTimeSeconds())return null;
+        return ReadGrants(inventory);
     }
 
     public static List<WindowLimit> Parse(string response)=>Parse(response,out _);

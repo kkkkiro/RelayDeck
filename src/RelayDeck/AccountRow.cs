@@ -51,6 +51,8 @@ internal sealed class AccountRow : Border
     public Identity? Who { get; private set; }
     public List<WindowLimit> Limits { get; private set; } = [];
     public List<ResetGrant>? Grants { get; private set; }
+    internal Action? ConnectResets;
+    internal string? WebStatus;
     DateTimeOffset? desktopReading;
     readonly ContentControl resetReading=new() {HorizontalAlignment=HorizontalAlignment.Left,
         VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(10,0,0,0)};
@@ -127,7 +129,10 @@ internal sealed class AccountRow : Border
     {
         // Never carry a reading from one login to the next.
         bool keep = Who != null && Who.Email != "" && Who == data.User && data.Error != null;
-        bool previousScreen=Who!=null && Who==data.User && desktopReading!=null && data.Grants==null;
+        bool previousScreen=Who!=null && Who==data.User && desktopReading!=null && data.Grants==null &&
+            (keep || (WebStatus==null && !Limits.Any(old=>data.Limits.Any(fresh=>old.Key==fresh.Key &&
+                old.Name==fresh.Name && (old.Resets!=fresh.Resets || fresh.Used<old.Used)))));
+        if(Who!=data.User && data.User==null)WebStatus=null;
         Who = data.User;
         Error = data.Error;
         NeedsLogin = data.LoginNeeded;
@@ -150,8 +155,17 @@ internal sealed class AccountRow : Border
         string tip;
         if(inventory==null)
         {
-            panel.Children.Add(Ui.Text(Who==null ? "—" : Busy ? "조회 중…" : "정보 없음",13,Sub));
-            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "Claude Desktop에서 설정 → 사용량을 열어 두고 RelayDeck을 새로고침하세요.";
+            panel.Children.Add(Ui.Text(Who==null ? "—" : Busy ? "조회 중…" : WebStatus??"정보 없음",13,Sub));
+            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "개인 계정별로 전용 창에서 Claude 웹에 한 번 로그인하면 이후에는 자동으로 확인합니다.\nDesktop의 설정 → 사용량을 열어 놓고 새로고침해도 됩니다.";
+            if(!Busy && Error==null && ResetWeb.Key(Profile,Who)!=null && ConnectResets!=null)
+            {
+                var connect=new Button {Content=WebStatus==null ? "자동 조회 연결" : "다시 연결",FontSize=12,
+                    Foreground=Ui.Brush("#244FCE"),Background=Ui.Brush("#EEF3FF"),BorderThickness=new Thickness(0),
+                    Padding=new Thickness(8,4,8,4),Margin=new Thickness(0,5,0,0),HorizontalAlignment=HorizontalAlignment.Left};
+                AutomationProperties.SetName(connect,Profile.Label+" 초기화권 자동 조회 연결");
+                connect.Click+=(_,_)=>ConnectResets?.Invoke();
+                panel.Children.Add(connect);
+            }
         }
         else
         {

@@ -27,6 +27,7 @@ internal static class Program
                 return 0;
             }
             if(args is ["relay-smoke",var mode])return RelaySmoke.Run(mode);
+            if(args is ["reset-web"])return ResetWebChecks.Browser(Assert);
             if(Environment.GetEnvironmentVariable("RELAYDECK_EXPECTED_CONFIG")!=null)return DesktopChecks.ProbeChild(args);
             if(Environment.GetEnvironmentVariable("RELAYDECK_SMOKE_ROOT") is {} testRoot)
                 return RelaySmoke.MockCli(testRoot,args);
@@ -116,6 +117,7 @@ internal static class Program
                 return 0;
             }
             Evaluate();
+            ResetWebChecks.Run(Assert);
             UpdateChecks.Run(Assert);
             ActivityChecks();
             DesktopChecks.Run(Assert);
@@ -293,6 +295,37 @@ internal static class Program
         Assert(ResetGrant.Summary(limited,at)==(1,null),"ignore paused and future grants but count unused resets that require a limit");
         Assert(ResetGrant.Summary(limited,at.AddDays(1))==(3,null),"grant becomes visible at start time");
         Assert(Passes("""{"eligible":false,"grants":[{"resets_left":2}]}""")==null,"ineligible grant data is unavailable");
+        var period=new WindowLimit("week","",35,at.AddDays(4));
+        List<ResetGrant>? ReadInventory(string block,WindowLimit expected)
+        {
+            using var response=System.Text.Json.JsonDocument.Parse(
+                """{"seven_day":{"utilization":35,"resets_at":"2026-12-20T00:00:00Z"},"cedar_ember":"""+block+"}");
+            return UsageLimits.ReadInventory(response.RootElement,[expected]);
+        }
+        const string both="""
+            {"eligible":true,"grants":[
+              {"type":"full","clears":["five_hour","seven_day"],"resets_left":1,"ends_at":"2026-12-17T01:00:00Z"},
+              {"type":"full","gives_back_weekly":true,"resets_left":2,"ends_at":"2027-03-09T07:59:00Z"},
+              {"type":"full","gives_back_weekly":true,"resets_left":1,"ends_at":"2026-12-18T00:00:00Z"}
+            ]}
+            """;
+        var result=ReadInventory(both,period);
+        Assert(result is [{Kind:"전체",Count:1},{Kind:"Fable",Count:2},{Kind:"Fable",Count:1}] &&
+               ResetGrant.Summary(result.Where(g=>g.Kind=="Fable"),at)==(3,at.AddDays(2)),
+            "read a standalone reset response and use the earliest expiry within a kind");
+        Assert(ReadInventory(both,period with {Resets=at.AddDays(1)})==null &&
+               ReadInventory("null",period)==null &&
+               ReadInventory("""{"eligible":false,"grants":[]}""",period)==null &&
+               ReadInventory("""{"eligible":true,"grants":[]}""",period)?.Count==0,
+            "an unmatched weekly window and a missing or ineligible response must never mean zero");
+        Assert(ReadInventory("""{"eligible":true,"grants":[{"paused":"true","resets_left":1}]}""",period)==null &&
+               ReadInventory("""{"eligible":true,"grants":[{"resets_left":4,"resets_total":2}]}""",period)==null &&
+               ReadInventory("""{"eligible":true,"grants":[{"resets_left":0,"resets_total":1}]}""",period)?.Count==0,
+            "reject malformed or impossible totals without discarding a confirmed exhausted inventory");
+        var perProfile=new[]{both,"""{"eligible":true,"grants":[]}""","""{"eligible":true,"grants":[{"type":"5-hour","resets_left":4}]}"""};
+        var samples=Task.WhenAll(perProfile.Select(block=>Task.Run(()=>ReadInventory(block,period)))).GetAwaiter().GetResult();
+        Assert(samples[0]?.Count==3 && samples[1]?.Count==0 && samples[2] is [{Kind:"5시간",Count:4}],
+            "simultaneous independent responses keep each account's own quantities and kinds");
         var screen=DesktopResets.Parse([
             "제한 초기화","3개 사용 가능","Fable 초기화 · 2","Fable 초기화 · 2","모두 2027년 3월 9일 오후 4:59 GMT+9에 만료",
             "무료로 초기화 Fable 초기화 · 2","주간 초기화","만료일: 2027년 3월 8일 오전 9:00 GMT+9",
@@ -623,6 +656,13 @@ internal static class Program
         typed.Paint(t.AddMinutes(5),true);
         Assert(Labels(typed).Any(s=>s.Contains("추정")) && Labels(typed).Any(s=>s.Contains("14:25")),
             "a missing refresh keeps the original Desktop observation time and estimate");
+        typed.Update(rows[0] with {Grants=null,Limits=rows[0].Limits.Select(x=>x with {Used=0}).ToList()},t.AddMinutes(6));
+        Assert(typed.Grants==null,"a usage drop invalidates the previous screen even when the billing week stays the same");
+        typed.Update(rows[0] with {Grants=[new(1,t.AddDays(1),Kind:"Fable")],DesktopReading=t},t);
+        typed.WebStatus=ResetWeb.Reconnect;
+        typed.Update(rows[0] with {Grants=null},t.AddMinutes(6));
+        Assert(typed.Grants==null,"expired web login cannot revive an earlier Desktop value");
+        typed.Update(rows[0] with {Grants=[new(1,t.AddDays(1),Kind:"Fable")],DesktopReading=t},t);
         typed.Update(rows[1] with {Grants=null},t.AddMinutes(6));
         Assert(typed.Grants==null,"never show another login's Desktop card");
         row.Update(rows[0] with { Error="offline",Limits=[]},t.AddMinutes(5));

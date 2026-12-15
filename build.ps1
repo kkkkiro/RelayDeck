@@ -1,4 +1,4 @@
-# Windows x64, .NET SDK 10. No third-party packages.
+# Windows x64, .NET SDK 10 and Microsoft WebView2.
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {

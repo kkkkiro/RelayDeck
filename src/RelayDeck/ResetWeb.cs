@@ -1,0 +1,204 @@
+using Microsoft.Web.WebView2.Core;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+namespace RelayDeck;
+
+// Each opt-in connection is an independent browser profile. Only the official page
+// makes authenticated requests. Never read cookies, headers, login fields or tokens.
+internal static class ResetWeb
+{
+    internal const string Page="https://claude.ai/settings/usage";
+    internal const string Reconnect="웹 다시 연결";
+    internal const string Unavailable="웹 조회 불가";
+
+    internal static string? Key(Profile p,Identity? who)
+    {
+        if(who==null || who.Plan.ToLowerInvariant() is not ("max" or "pro" or "ultra" or "free") ||
+           string.IsNullOrWhiteSpace(who.Email) || !Guid.TryParse(who.Organization,out var org) || org==Guid.Empty)return null;
+        var value=Preferences.Normalize(p.Directory).ToUpperInvariant()+"\n"+who.Email.ToLowerInvariant()+"\n"+org.ToString("D");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    }
+
+    static bool Secure(Uri uri)=>uri.Scheme=="https" && uri.IsDefaultPort && uri.UserInfo.Length==0;
+    internal static bool IsUsage(string address,Identity who)=>TryOrganization(address,out var org) &&
+        Guid.TryParse(who.Organization,out var expected) && org==expected;
+
+    static bool TryOrganization(string address,out Guid organization)
+    {
+        organization=Guid.Empty;
+        if(!Uri.TryCreate(address,UriKind.Absolute,out var uri) || !Secure(uri) || uri.Host!="claude.ai" ||
+           uri.AbsolutePath.Length>128)return false;
+        return uri.AbsolutePath.TrimEnd('/').Split('/') is ["","api" or "edge-api","organizations",var org,"usage"] &&
+            Guid.TryParseExact(org,"D",out organization) && organization!=Guid.Empty;
+    }
+
+    internal static List<ResetGrant>? Decode(byte[] bytes,List<WindowLimit> limits)
+    {
+        try
+        {
+            using var doc=JsonDocument.Parse(bytes);
+            return UsageLimits.ReadInventory(doc.RootElement,limits);
+        }
+        catch(JsonException){return null;}
+    }
+
+    static string Folder(string root,string key)
+    {
+        if(key.Length!=64 || !key.All(Uri.IsHexDigit))throw new ArgumentException();
+        return Path.Combine(root,"ResetBrowser",key);
+    }
+
+    internal static async Task Forget(string root,string key)
+    {
+        string path=Folder(root,key);
+        if(!Directory.Exists(path))return;
+        var env=await CoreWebView2Environment.CreateAsync(null,path);
+        using var host=new HwndSource(new HwndSourceParameters("RelayDeck logout"){WindowStyle=0});
+        var controller=await env.CreateCoreWebView2ControllerAsync(host.Handle);
+        try { await controller.CoreWebView2.Profile.ClearBrowsingDataAsync(); }
+        finally { controller.Close(); }
+    }
+
+    // No visible browser is created during refresh. A visible login is possible
+    // only from the account's explicit connection action.
+    internal static async Task<(List<ResetGrant>? Grants,string? Status)> Read(
+        string root,string key,Identity who,List<WindowLimit> limits,CancellationToken token,Window? owner=null,
+        Action<CoreWebView2>? configure=null)
+    {
+        bool setup=owner!=null;
+        using var end=CancellationTokenSource.CreateLinkedTokenSource(token);
+        end.CancelAfter(setup ? TimeSpan.FromMinutes(8) : TimeSpan.FromSeconds(20));
+        var result=new TaskCompletionSource<(List<ResetGrant>?,string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var window=new Window {
+            Title="초기화권 자동 조회 연결  ·  "+who.Email,Width=960,Height=800,
+            MinWidth=600,MinHeight=410,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            ShowInTaskbar=setup,Owner=owner,Background=Brushes.White
+        };
+        var header=new DockPanel {Height=74,VerticalAlignment=VerticalAlignment.Top,
+            Background=Ui.Brush("#EFF4FF"),LastChildFill=true};
+        var retry=new Button {Content="사용량 다시 확인",Margin=new Thickness(10,15,16,15),Padding=new Thickness(12,4,12,4)};
+        DockPanel.SetDock(retry,Dock.Right);
+        header.Children.Add(retry);
+        var note=Ui.Text(who.Email+" 계정으로 로그인하세요. Google 로그인이 막히면 이메일 인증을 선택하세요.\n자동 조회를 위해 전용 창에 로그인이 유지됩니다. 연결되면 창이 닫힙니다.",13);
+        note.Margin=new Thickness(16,0,0,0);
+        note.TextWrapping=TextWrapping.Wrap;
+        header.Children.Add(note);
+        var client=new Grid();
+        client.Children.Add(header);
+        window.Content=client;
+        bool closed=false;
+        CoreWebView2Controller? controller=null;
+        void Resize()
+        {
+            if(controller==null || closed)return;
+            var dpi=VisualTreeHelper.GetDpi(window);
+            var top=setup ? (int)Math.Ceiling(header.Height*dpi.DpiScaleY) : 0;
+            int width=setup ? (int)(header.ActualWidth*dpi.DpiScaleX) : 1080;
+            int height=setup ? (int)(client.ActualHeight*dpi.DpiScaleY) : 760;
+            controller.Bounds=new System.Drawing.Rectangle(0,top,Math.Max(width,1),Math.Max(1,height-top));
+        }
+        window.Closed+=(_,_)=>{closed=true;end.Cancel();};
+        client.SizeChanged+=(_,_)=>Resize();
+        window.SizeChanged+=(_,_)=>Resize();
+        void Problem(string text,string status)
+        {
+            if(closed || end.IsCancellationRequested)return;
+            if(setup)note.Text=text;
+            else result.TrySetResult((null,status));
+        }
+        try
+        {
+            var folder=Folder(root,key);
+            if(!setup && !Directory.Exists(folder))return (null,Reconnect);
+            if(setup)window.Show();
+            var hwnd=new WindowInteropHelper(window).EnsureHandle();
+            var env=await CoreWebView2Environment.CreateAsync(null,folder).WaitAsync(end.Token);
+            var pending=env.CreateCoreWebView2ControllerAsync(hwnd);
+            try {controller=await pending.WaitAsync(end.Token);}
+            catch(OperationCanceledException)
+            {
+                try { (await pending).Close(); } catch { }
+                throw;
+            }
+            var browser=controller.CoreWebView2;
+            configure?.Invoke(browser);
+            browser.Settings.AreDevToolsEnabled=false;
+            browser.Settings.IsPasswordAutosaveEnabled=false;
+            browser.Settings.IsGeneralAutofillEnabled=false;
+            browser.Settings.AreHostObjectsAllowed=false;
+            browser.Settings.IsWebMessageEnabled=false;
+            browser.Settings.AreDefaultContextMenusEnabled=false;
+            browser.Settings.AreDefaultScriptDialogsEnabled=setup;
+            browser.NewWindowRequested+=(_,e)=>e.Handled=true;
+            browser.DownloadStarting+=(_,e)=>e.Cancel=true;
+            browser.PermissionRequested+=(_,e)=>e.State=CoreWebView2PermissionState.Deny;
+            browser.NavigationStarting+=(_,e)=>{
+                if(!Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) || !Secure(uri) ||
+                    !(uri.Host=="claude.ai" || (setup && uri.Host is "accounts.google.com" or "login.microsoftonline.com")))
+                {
+                    e.Cancel=true;
+                    Problem("이 창에서 지원하지 않는 로그인입니다. 이메일 인증을 사용하세요.",Reconnect);
+                }
+                else if(!setup && uri.AbsolutePath.StartsWith("/login",StringComparison.Ordinal))
+                    Problem("",Reconnect);
+            };
+            browser.WebResourceResponseReceived+=async (sender,e)=>{
+                if(closed || end.IsCancellationRequested || result.Task.IsCompleted)return;
+                try
+                {
+                    if(e.Request.Method!="GET")return;
+                    if(!IsUsage(e.Request.Uri,who))
+                    {
+                        if(TryOrganization(e.Request.Uri,out _))
+                            Problem("다른 계정 또는 조직입니다. "+who.Email+" 개인 계정으로 전환하세요.",Reconnect);
+                        return;
+                    }
+                    int status=e.Response.StatusCode;
+                    if(status is 401 or 403){Problem("로그인을 확인하고 ‘사용량 다시 확인’을 누르세요.",Reconnect);return;}
+                    if(status!=200)return;
+                    using var stream=await e.Response.GetContentAsync().WaitAsync(end.Token);
+                    if(stream==null || closed || end.IsCancellationRequested)return;
+                    const int max=512*1024;
+                    using var buffer=new MemoryStream();
+                    byte[] chunk=new byte[8192];
+                    int count;
+                    // WebView2 delivers a COM stream on its UI apartment.
+                    while((count=stream.Read(chunk,0,chunk.Length))>0)
+                    {
+                        if(buffer.Length+count>max)return;
+                        buffer.Write(chunk,0,count);
+                    }
+                    var grants=Decode(buffer.ToArray(),limits);
+                    if(grants!=null && !end.IsCancellationRequested)result.TrySetResult((grants,null));
+                    else if(setup)note.Text="초기화권 목록을 확인하지 못했습니다. 계정과 주간 한도를 확인하세요.";
+                }
+                catch(Exception){ /* Navigation cancelled, browser closed or incomplete response. */ }
+            };
+            browser.NavigationCompleted+=(_,e)=>{
+                if(!setup || closed || !e.IsSuccess)return;
+                if(Uri.TryCreate(browser.Source,UriKind.Absolute,out var uri) && uri.Host=="claude.ai" &&
+                    uri.AbsolutePath is "/" or "/new" or "/chats")browser.Navigate(Page);
+            };
+            retry.Click+=(_,_)=>browser.Navigate(Page);
+            Resize();
+            controller.IsVisible=setup;
+            browser.Navigate(Page);
+            return await result.Task.WaitAsync(end.Token);
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+        catch(OperationCanceledException){return (null,closed ? null : Unavailable);}
+        catch(Exception){return (null,Unavailable);}
+        finally
+        {
+            end.Cancel();
+            try{controller?.Close();}catch { }
+            if(!closed)window.Close();
+        }
+    }
+}
