@@ -34,18 +34,22 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
     }
     public bool Matches(string? email=null)=>Identity(AccountFile(Config),false,email)==(Account,Org) &&
         Identity(Path.Combine(Data,"config.json"),true)==(Account,Org);
-    public bool Open
+    // Unknown access must still prevent writes, but is not proof of a running app.
+    internal enum ProfileLock { Free, Held, Unknown }
+    public bool Open=>LockState!=ProfileLock.Free;
+    internal ProfileLock LockState
     {
         get
         {
             try
             {
                 using var file=File.Open(Path.Combine(Data,"lockfile"),FileMode.Open,FileAccess.Read,FileShare.None);
-                return false;
+                return ProfileLock.Free;
             }
-            catch(FileNotFoundException){return false;}
-            catch(DirectoryNotFoundException){return false;}
-            catch(Exception ex) when(FileError(ex)){return true;}
+            catch(FileNotFoundException){return ProfileLock.Free;}
+            catch(DirectoryNotFoundException){return ProfileLock.Free;}
+            catch(IOException ex) when(ex.HResult==unchecked((int)0x80070020)){return ProfileLock.Held;}
+            catch(Exception ex) when(FileError(ex)){return ProfileLock.Unknown;}
         }
     }
     internal static bool Plain(string dir)=>Directory.Exists(dir) && !File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint);

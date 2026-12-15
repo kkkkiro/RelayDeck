@@ -266,12 +266,32 @@ internal static class DesktopChecks
         check(sync.Sync(targets).Errors>0 && File.ReadAllText(Transcript(c))=="different history" &&
             File.ReadAllText(Transcript(a))=="first turn\nsecond turn\n","refuse divergent transcript files without overwriting either");
     }
+    static void CheckSwitchOwners(Action<bool,string> check)
+    {
+        var system=new DesktopExit.Instance(4,1);
+        var main=new DesktopExit.Instance(800,40);
+        var other=new DesktopExit.Instance(900,50);
+        bool Rejected(DesktopExit.Instance[] locks,DesktopExit.Instance[] matches)
+        {
+            try { DesktopExit.SelectOwner(locks,matches);return false; }
+            catch(InvalidOperationException){return true;}
+        }
+        check(DesktopExit.SelectOwner([system],[main]).Equals(main),
+            "a System-only file lock resolves to the single matching Desktop application");
+        check(Rejected([system],[]) && Rejected([system],[main,other]) && Rejected([system],[system]),
+            "never substitute System, a missing app or an ambiguous app for a Desktop owner");
+        check(Rejected([],[main]) && Rejected([system,other],[main]) && Rejected([other],[main]) &&
+              Rejected([main],[new DesktopExit.Instance(800,41)]),
+            "reject an unverified lock, conflicting owners and a reused process ID");
+        check(DesktopExit.SelectOwner([main],[main]).Equals(main),"a confirmed Desktop lock keeps its original owner");
+    }
     public static void Run(Action<bool,string> check)
     {
         var root=Directory.CreateDirectory(Path.GetFullPath("artifacts/Checks/Desktop "+Guid.NewGuid().ToString("N")[..8])).FullName;
         var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
         var targets=Setup(root,profiles);
         CheckEnvironment(check,targets);
+        CheckSwitchOwners(check);
         var a=targets[0];var b=targets[1];var c=targets[2];
         const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
         var second=main+" \"--user-data-dir="+b.Data+"\"";
@@ -280,6 +300,7 @@ internal static class DesktopChecks
             "distinguish the default Desktop from an explicit account directory with spaces");
         check(!DesktopExit.Activity.MatchesCommand(b,second+" --type=renderer") &&
             !DesktopExit.Activity.MatchesCommand(a,main+" --type=utility") &&
+            !DesktopExit.Activity.MatchesCommand(a,main+" --TYPE renderer") &&
             !DesktopExit.Activity.MatchesCommand(b,second+" --user-data-dir=C:\\other") &&
             !DesktopExit.Activity.MatchesCommand(a,""),"never count a child, ambiguous command or unreadable app as a Desktop");
         check(targets.Count==3 && a.Default && !b.Default && b.Matches("b@example.org") && !b.Matches("A@example.org"),
@@ -295,11 +316,18 @@ internal static class DesktopChecks
             sessionPermissionUpdates=new[]{"local only"},permissionMode="acceptEdits",remoteMcpServersConfig=new[]{"private"}});
         File.WriteAllText(PathFor(b),Card(1,cli));
         check(sync.Sync(targets,false)==new DesktopSessions.Result(1,0,2,0,0) && !File.Exists(PathFor(c)),"read-only Desktop dry run");
+        var inaccessible=Directory.CreateDirectory(Path.Combine(a.Data,"lockfile"));
+        check(a.Open && a.LockState==DesktopProfile.ProfileLock.Unknown &&
+            new DesktopExit.Activity().Scan([a],Environment.ProcessPath).Count==0,
+            "an inaccessible lock blocks writes but cannot identify a running Desktop");
+        inaccessible.Delete();
         using(var locked=File.Open(Path.Combine(a.Data,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None))
         {
+            check(a.LockState==DesktopProfile.ProfileLock.Held,"real sharing violation confirms the profile is locked");
             check(sync.Sync(targets)==new DesktopSessions.Result(1,0,1,0,1) && !File.Exists(PathFor(a)) &&
                 File.Exists(PathFor(c)), "defer writes to Desktop windows that are open");
         }
+        check(a.LockState==DesktopProfile.ProfileLock.Free,"an unlocked file left behind is not a running Desktop");
         check(sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,1) &&
             File.ReadAllText(Path.Combine(a.Cards,"archived-sessions.idx")).Contains(id.ToString()),"catch up when Desktop exits including archived sessions");
         var initial=File.ReadAllText(PathFor(a));

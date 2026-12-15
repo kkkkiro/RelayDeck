@@ -51,6 +51,7 @@ internal sealed class AccountRow : Border
     public Identity? Who { get; private set; }
     public List<WindowLimit> Limits { get; private set; } = [];
     public List<ResetGrant>? Grants { get; private set; }
+    DateTimeOffset? desktopReading;
     readonly ContentControl resetReading=new() {HorizontalAlignment=HorizontalAlignment.Left,
         VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(10,0,0,0)};
     public DateTimeOffset? Checked { get; private set; }
@@ -126,10 +127,15 @@ internal sealed class AccountRow : Border
     {
         // Never carry a reading from one login to the next.
         bool keep = Who != null && Who.Email != "" && Who == data.User && data.Error != null;
+        bool previousScreen=Who!=null && Who==data.User && desktopReading!=null && data.Grants==null;
         Who = data.User;
         Error = data.Error;
         NeedsLogin = data.LoginNeeded;
-        if(!keep || data.Grants!=null)Grants=data.Grants;
+        if(!previousScreen && (!keep || data.Grants!=null))
+        {
+            Grants=data.Grants;
+            desktopReading=data.DesktopReading;
+        }
         if (!keep)
         {
             Limits = data.Limits;
@@ -140,29 +146,50 @@ internal sealed class AccountRow : Border
     void PaintResets(DateTimeOffset now,bool remaining,bool stale)
     {
         var inventory=Grants;
-        var panel=new StackPanel {Width=129};
+        var panel=new StackPanel {Width=129,Margin=new Thickness(0,7,0,7)};
         string tip;
         if(inventory==null)
         {
             panel.Children.Add(Ui.Text(Who==null ? "—" : Busy ? "조회 중…" : "정보 없음",13,Sub));
-            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "초기화권 목록을 확인할 수 없습니다. 새로고침하거나 Claude 설정의 사용량에서 확인하세요.";
+            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "Claude Desktop에서 설정 → 사용량을 열어 두고 RelayDeck을 새로고침하세요.";
         }
         else
         {
-            var (count,earliest)=ResetGrant.Summary(inventory,now);
-            panel.Children.Add(Ui.Text(count+"장",22,count==0 || stale ? Sub : "#5542AE",true));
-            if(count!=0)
+            var active=inventory.Where(g=>g.Current(now)).OrderBy(g=>g.Ends??DateTimeOffset.MaxValue).ToArray();
+            var groups=active.GroupBy(g=>g.Kind).ToArray();
+            string total=active.Sum(g=>(long)g.Count)+"장"+(active.Any(g=>g.Estimated) ? " 추정" : "");
+            tip="초기화권 "+total+(stale ? " · 이전 조회 값" : "");
+            if(groups.Length==0)panel.Children.Add(Ui.Text("0장",20,Sub,true));
+            if(groups.Length>1)panel.Children.Add(Ui.Text("총 "+total,13,Sub,true));
+            foreach(var group in groups)
             {
+                var (count,earliest)=ResetGrant.Summary(group,now);
+                var heading=new StackPanel {Orientation=Orientation.Horizontal,Margin=new Thickness(0,groups.Length>1 ? 4 : 0,0,1)};
+                var (ink,paper)=group.Key switch {
+                    "Fable"=>("#6941AC","#F0EAFF"),"전체"=>("#2352AA","#E8F0FF"),
+                    "5시간"=>("#006657","#DDF6F0"),"주간"=>("#944809","#FFF0D9"),_=>(Sub,"#EDF1F7")};
+                var tag=Ui.Tag(group.Key,ink,paper);
+                tag.Margin=new Thickness(0,0,6,0);
+                heading.Children.Add(tag);
+                heading.Children.Add(Ui.Text(count+"장",groups.Length>1 ? 15 : 18,stale ? Sub : ink,true));
+                if(group.Any(g=>g.Estimated))
+                    heading.Children.Add(new TextBlock {Text=" 추정",Foreground=Ui.Brush(Sub),FontSize=11,VerticalAlignment=VerticalAlignment.Center});
+                panel.Children.Add(heading);
                 string caption=earliest is not {} end ? "만료 시각 미제공" : remaining ?
                     LimitTime.Duration(end,now,true) : LimitTime.Calendar(end,now)+" 만료";
-                var expiry=Ui.Text(caption,remaining ? 13 : 12,earliest<=now.AddDays(1) ? "#A14916" : Sub);
-                expiry.Margin=new Thickness(0,6,0,0);
+                var expiry=Ui.Text(caption,12,earliest<=now.AddDays(1) ? "#A14916" : Sub);
                 expiry.TextWrapping=TextWrapping.Wrap;
                 panel.Children.Add(expiry);
+                foreach(var g in group)
+                    tip+="\n"+g.Kind+"  "+g.Count+"장"+(g.Estimated ? " 추정" : "")+"  ·  "+
+                        (g.Ends is {} at ? at.LocalDateTime.ToString("yyyy-MM-dd HH:mm")+" 만료" : "만료 시각 미제공");
             }
-            tip="초기화권 "+count+"장"+(stale ? " · 이전 조회 값" : "");
-            foreach(var g in inventory.Where(g=>g.Current(now)).OrderBy(g=>g.Ends??DateTimeOffset.MaxValue))
-                tip+="\n"+g.Count+"장  ·  "+(g.Ends is {} at ? at.LocalDateTime.ToString("yyyy-MM-dd HH:mm")+" 만료" : "만료 시각 미제공");
+            if(desktopReading is {} observed)
+            {
+                string source="Desktop "+observed.LocalDateTime.ToString("M/d HH:mm");
+                panel.Children.Add(Ui.Text(source,11,Sub));
+                tip+="\n"+source+" 화면에서 마지막으로 확인한 값입니다.\nClaude 설정 → 사용량을 열고 RelayDeck을 새로고침하세요.";
+            }
         }
         resetReading.Content=panel;
         resetReading.ToolTip=tip;

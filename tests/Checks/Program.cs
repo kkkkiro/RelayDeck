@@ -98,6 +98,11 @@ internal static class Program
                 var rows=profiles.Select((p,i)=>terminals.Contains(p.Directory) ? i+1 : 0).Where(i=>i>0).ToArray();
                 Console.WriteLine($"Terminal accounts {rows.Length}, rows {string.Join(',',rows)}");
                 if(mapped.Count(d=>d.Open)!=live.Count)return 2;
+                // Read-only preflight: a visible account must also have a unique
+                // shutdown target, even when the lock is attributed to System.
+                var ready=DesktopExit.Count(mapped.ToArray(),DesktopProfile.ApplicationPath());
+                Console.WriteLine($"Verified switch targets: {ready}");
+                if(ready!=live.Count)return 4;
                 // A switch clears the PID cache. Repeat the Windows lookup on
                 // worker threads while keeping the user's real Desktop open.
                 for(int i=0;i<3;i++)
@@ -288,6 +293,19 @@ internal static class Program
         Assert(ResetGrant.Summary(limited,at)==(1,null),"ignore paused and future grants but count unused resets that require a limit");
         Assert(ResetGrant.Summary(limited,at.AddDays(1))==(3,null),"grant becomes visible at start time");
         Assert(Passes("""{"eligible":false,"grants":[{"resets_left":2}]}""")==null,"ineligible grant data is unavailable");
+        var screen=DesktopResets.Parse([
+            "제한 초기화","3개 사용 가능","Fable 초기화 · 2","Fable 초기화 · 2","모두 2027년 3월 9일 오후 4:59 GMT+9에 만료",
+            "무료로 초기화 Fable 초기화 · 2","주간 초기화","만료일: 2027년 3월 8일 오전 9:00 GMT+9",
+            "무료로 초기화 주간 초기화","사용 크레딧"]);
+        Assert(screen is [{Kind:"Fable",Count:2,Estimated:false},{Kind:"주간",Count:1}] &&
+            screen[0].Ends==new DateTimeOffset(2027,3,9,7,59,0,TimeSpan.Zero),
+            "read a mixed Desktop reset section once per card with the displayed time zone");
+        var single=DesktopResets.Parse(["제한 초기화","Fable 초기화","만료일: 2027년 3월 9일 오후 4:59 GMT+9","무료로 초기화 Fable 초기화"]);
+        Assert(single is [{Kind:"Fable",Count:1,Estimated:true}],"mark an unnumbered single card as estimated");
+        Assert(DesktopResets.Parse(["사용량","12월 22일 오후 2:00에 초기화"])==null &&
+            DesktopResets.Parse(["제한 초기화","2개 사용 가능","Fable 초기화","무료로 초기화 Fable 초기화"])==null &&
+            DesktopResets.Parse(["제한 초기화","Fable 초기화"])==null,
+            "never infer inventory from weekly limits, a mismatched total or a loading screen");
         var p=new Profile("가 나",Path.GetFullPath(@"artifacts\A & B\1"));
         var c=new Claude(@"C:\Program Files\cli\claude.exe");
         var opt=c.Options(p,@"C:\Test & Folder (1)",false);
@@ -497,9 +515,9 @@ internal static class Program
         WindowLimit Week(int left,int days,int hours)=>new("week","",100-left,t.AddDays(days).AddHours(hours));
         WindowLimit Model(string name,int left,int days,int hours)=>new("model",name,100-left,t.AddDays(days).AddHours(hours));
         Readout[] rows=[
-            new(new("studio@example.com","max","A"),[Five(84,3,20),Week(62,4,3),Model("Fable",40,4,3)],Grants:[new(2,t.AddDays(30)),new(1,t.AddDays(6).AddHours(8))]),
+            new(new("studio@example.com","max","A"),[Five(84,3,20),Week(62,4,3),Model("Fable",40,4,3)],Grants:[new(2,t.AddDays(30),Kind:"전체"),new(1,t.AddDays(6).AddHours(8),Kind:"Fable")]),
             new(new("personal@example.com","pro","B"),[Five(18,0,42),Week(37,2,4)],Grants:[]),
-            new(new("dev@example.com","max","C"),[Week(91,5,7),Model("Fable",77,5,7)],Grants:[new(1,t.AddHours(7).AddMinutes(23))]),
+            new(new("dev@example.com","max","C"),[Week(91,5,7),Model("Fable",77,5,7)],Grants:[new(1,t.AddHours(7).AddMinutes(23),Kind:"5시간")]),
             new(new("lab@example.com","team","D"),[Five(0,1,12),Week(8,1,4),Model("Sonnet",25,1,4)]),
             new(null,[],"로그인이 필요합니다.",true)];
         string[] labels=["스튜디오","개인 작업","개발 팀","연구실","새 계정"];
@@ -571,7 +589,8 @@ internal static class Program
         }
         row.Paint(t,true);
         string[] labelsNow=Labels(row).ToArray();
-        Assert(labelsNow.Contains("3장") && labelsNow.Contains("6일 8시간 남음"),"count and earliest expiration on account row");
+        Assert(labelsNow.Contains("총 3장") && labelsNow.Contains("6일 8시간 남음") && labelsNow.Contains("30일 남음"),
+            "total and each kind's earliest expiration on account row");
         Assert(labelsNow.Contains("3시간 20분 남음") && labelsNow.Count(s=>s=="4일 3시간 남음")==2,
             "countdown visible for all three windows");
         Assert(labelsNow.Contains("Fable") && !labelsNow.Any(s=>s.EndsWith(" 후") || s.EndsWith(" 초기화")),
@@ -579,6 +598,33 @@ internal static class Program
         row.Paint(t,false);
         Assert(Labels(row).Any(s=>s.EndsWith(" 만료")),"absolute expiry follows the same setting");
         Assert(Labels(row).Count(s=>s.EndsWith(" 초기화"))==3,"all three labels return to calendar mode");
+        using var mixed=System.Text.Json.JsonDocument.Parse("""
+            {"grants":[
+              {"resets_left":2,"type":"full","clears":["five_hour","seven_day","seven_day_overage_included"],"ends_at":"2026-12-19T14:25:35+09:00"},
+              {"resets_left":1,"type":"full","gives_back_weekly":true,"clears":["five_hour","seven_day_overage_included"],"ends_at":"2026-12-15T14:25:35+09:00"},
+              {"resets_left":3,"clears":["seven_day_overage_included"],"ends_at":"2026-12-17T14:25:35+09:00"},
+              {"resets_left":1,"clears":["five_hour"]},{"resets_left":2,"clears":["seven_day"]},
+              {"resets_left":1,"type":"unknown"},{"resets_left":7,"type":"weekly","paused":true}
+            ]}
+            """);
+        var typed=new AccountRow(new("typed",@"C:\typed"),0);
+        typed.Update(rows[0] with {Limits=[],Grants=UsageLimits.ReadGrants(mixed.RootElement)},t);
+        typed.Paint(t,true);
+        var groups=Labels(typed).ToArray();
+        Assert(groups.Contains("Fable") && groups.Contains("4장") && groups.Contains("1일 남음") &&
+               groups.Contains("전체") && groups.Contains("5일 남음") && groups.Contains("5시간") &&
+               groups.Contains("주간") && groups.Contains("종류 미상") && groups.Contains("총 10장"),
+            "distinct reset types, one count per grant, independent earliest expiry and unknown fallback");
+        typed.Paint(t.AddDays(1),false);
+        Assert(Labels(typed).Contains("3장") && Labels(typed).Contains("총 9장") &&
+            Labels(typed).Count(x=>x.EndsWith(" 만료"))==2,"expiration changes only the affected group in calendar mode");
+        typed.Update(rows[0] with {Grants=[new(1,t.AddDays(1),Kind:"Fable",Estimated:true)],DesktopReading=t},t);
+        typed.Update(rows[0] with {Grants=null},t.AddMinutes(5));
+        typed.Paint(t.AddMinutes(5),true);
+        Assert(Labels(typed).Any(s=>s.Contains("추정")) && Labels(typed).Any(s=>s.Contains("14:25")),
+            "a missing refresh keeps the original Desktop observation time and estimate");
+        typed.Update(rows[1] with {Grants=null},t.AddMinutes(6));
+        Assert(typed.Grants==null,"never show another login's Desktop card");
         row.Update(rows[0] with { Error="offline",Limits=[]},t.AddMinutes(5));
         Assert(row.Limits.Count==3 && row.Checked==t,"same identity failure retains timestamp");
         row.Update(rows[1] with { Error="offline",Limits=[],Grants=null},t.AddMinutes(10));

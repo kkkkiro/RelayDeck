@@ -117,9 +117,28 @@ internal static class LimitTime
     }
 }
 
-internal readonly record struct ResetGrant(int Count,DateTimeOffset? Ends,DateTimeOffset? Starts=null)
+internal readonly record struct ResetGrant(int Count,DateTimeOffset? Ends,DateTimeOffset? Starts=null,
+    string Kind="종류 미상",bool Estimated=false)
 {
     public bool Current(DateTimeOffset now)=>Count>0 && (Starts==null || Starts<=now) && (Ends==null || Ends>now);
+    public static string KindOf(JsonElement grant)
+    {
+        var clears=grant.Field("clears");
+        var windows=clears.ValueKind==JsonValueKind.Array
+            ? clears.EnumerateArray().Where(v=>v.ValueKind==JsonValueKind.String).Select(v=>v.GetString()).ToHashSet()
+            : [];
+        var type=grant.Str("type").ToLowerInvariant();
+        bool weekly=windows.Contains("seven_day"), session=windows.Contains("five_hour");
+        // Fable grants can also be tagged "full" and replenish the session limit.
+        if(grant.Field("gives_back_weekly").ValueKind==JsonValueKind.True ||
+           type=="fable" || (!weekly && (windows.Contains("seven_day_overage_included") ||
+           windows.Contains("seven_day_fable") || grant.Str("label").Contains("Fable",StringComparison.OrdinalIgnoreCase))))
+            return "Fable";
+        if(type=="full" || (weekly && session))return "전체";
+        if(weekly || type is "weekly" or "seven_day")return "주간";
+        if(session || type is "five_hour" or "session" or "5h")return "5시간";
+        return "종류 미상";
+    }
     public static (long Count, DateTimeOffset? Earliest) Summary(IEnumerable<ResetGrant> grants, DateTimeOffset now)
     {
         var active=grants.Where(g=>g.Current(now)).ToArray();
@@ -176,7 +195,7 @@ internal static class UsageLimits
             var from=Timestamp(starts);
             if((ends.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && until==null) ||
                (starts.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && from==null))return null;
-            result.Add(new((int)count,until,from));
+            result.Add(new((int)count,until,from,ResetGrant.KindOf(row)));
         }
         return result;
     }

@@ -213,7 +213,7 @@ internal sealed partial class Dialog : Window
         var remaining=Option("남은 시간","4일 3시간 남음",current.ShowRemainingTime);
         Option("날짜와 시각","12/18 (금) 17:25 초기화",!current.ShowRemainingTime);
         d.body.Children.Add(modes);
-        d.body.Children.Add(Info("초기화권도 같은 방식으로 표시합니다. 여러 장이면 가장 빠른 만료 시각을 보여줍니다."));
+        d.body.Children.Add(Info("초기화권은 종류별로 수량과 가장 가까운 만료를 같은 방식으로 표시합니다."));
         d.body.Children.Add(Caption("자동 새로고침"));
         var selector = new ComboBox {Height=35, Padding=new Thickness(9,6,9,6)};
         int[] options = [0,5,10,15,30];

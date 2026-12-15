@@ -258,6 +258,8 @@ public partial class MainWindow : Window
             try
             {
                 var result=await cli.Fetch(r.Profile,closed.Token);
+                if(testRoot==null && !switchingDesktop)
+                    result=await DesktopResets.Supplement(r.Profile,result,closed.Token);
                 if(!accounts.Contains(r)) return;
                 r.Update(result,Now);
                 last=Now;
