@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "rename" or "independent" or "external"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -33,7 +33,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_ROOT",root);
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
-        if(mode is "settings" or "rename")return SettingsTest(app,opts,report,mode);
+        if(mode is "settings" or "rename" or "help")return SettingsTest(app,opts,report,mode);
         if(mode is "desktop" or "desktop-switch" or "desktop-keep")return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
@@ -163,6 +163,16 @@ internal static class RelaySmoke
                         try
                         {
                             await Wait(()=>targets[0].Open && rows[0].DesktopRunning && window.Sharing.IsEnabled);
+                            using var self=Process.GetCurrentProcess();
+                            var sdkDir=Directory.CreateDirectory(Path.Combine(targets[1].Config,"sessions"));
+                            var sdk=Path.Combine(sdkDir.FullName,self.Id+".json");
+                            File.WriteAllText(sdk,JsonSerializer.Serialize(new {pid=self.Id,
+                                procStart=self.StartTime.ToFileTimeUtc().ToString(),kind="interactive",entrypoint="sdk-cli",status="busy"}));
+                            await Task.Delay(3600);
+                            if(!window.Notice.IsVisible || !window.NoticeText.Text.Contains("B") || rows[1].DesktopRunning)
+                                throw new Exception("a live SDK under B while only Desktop A is open needs a separate account warning");
+                            File.Delete(sdk);
+                            await Wait(()=>!window.Notice.IsVisible);
                             var saved="local_"+Guid.NewGuid();
                             var transcript=Guid.NewGuid();
                             string History(int index)=>Path.Combine(targets[index].Config,"projects","test",transcript+".jsonl");
@@ -267,6 +277,33 @@ internal static class RelaySmoke
             try
             {
                 const string reminder="등록할 계정으로 Claude 웹(claude.ai)에 먼저 로그인해 주세요.";
+                if(mode=="help")
+                {
+                    var help=Find<Button>(window).SingleOrDefault(b=>b.Content as string=="?");
+                    if(help==null || help.ActualWidth!=help.ActualHeight)throw new Exception("Missing circular dashboard help action");
+                    var tips=Find<FrameworkElement>(window).Where(c=>c.IsVisible && c.ToolTip is ToolTip)
+                        .Select(c=>((ToolTip)c.ToolTip).Content).OfType<TextBlock>().Select(b=>b.Text).ToList();
+                    if(!tips.Any(t=>t.Contains("터미널") && t.Contains("기존 세션 연결")) ||
+                       !tips.Any(t=>t.Contains("Code 탭")) || !tips.Any(t=>t.Contains("모델별")))
+                        throw new Exception("Missing Desktop, terminal or quota hover explanations");
+                    bool valid=false;
+                    window.Dispatcher.BeginInvoke(new Action(()=>{
+                        var guide=app.Windows.OfType<Dialog>().Single();
+                        guide.Opacity=0;
+                        var labels=Find<TextBlock>(guide).Select(b=>b.Text).ToList();
+                        var close=Find<Button>(guide).Single(b=>b.IsVisible && b.IsCancel);
+                        valid=guide.Owner==window && guide.IsVisible && labels.Any(s=>s.Contains("기존 세션 연결")) &&
+                            labels.Any(s=>s.Contains("기존 창 유지하고 열기")) && labels.Any(s=>s.Contains("터미널")) &&
+                            labels.Any(s=>s.Contains("F5"));
+                        Capture(guide,"guide.png");
+                        close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }),System.Windows.Threading.DispatcherPriority.Loaded);
+                    help.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if(!valid || window.OwnedWindows.Count!=0 || !opts.Share || opts.Conversations.Count!=0)
+                        throw new Exception("Help must return from a closable modal without changing sessions");
+                    File.WriteAllText(report,"Guide modal, dismissal and contextual tips verified\nPASS\n");
+                    app.Shutdown(0);return;
+                }
                 if(mode=="rename")
                 {
                     var row=(AccountRow)window.Rows.Children[1];

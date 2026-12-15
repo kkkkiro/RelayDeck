@@ -59,6 +59,40 @@
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Margin" Value="16,0,0,0"/>
     </Style>
+    <Style TargetType="local:Hint">
+      <Setter Property="Width" Value="25"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Help"/>
+      <Setter Property="Focusable" Value="True"/>
+      <Setter Property="ToolTipService.InitialShowDelay" Value="150"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="30000"/>
+      <Setter Property="ToolTipService.ShowsToolTipOnKeyboardFocus" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="local:Hint">
+            <Grid Background="Transparent">
+              <Border x:Name="Ring" Width="16" Height="16" CornerRadius="8" Background="#F8FAFF"
+                      BorderBrush="#849BC0" BorderThickness="1">
+                <TextBlock x:Name="Mark" Text="!" Foreground="#425F92" FontFamily="Segoe UI" FontSize="11"
+                           FontWeight="Bold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Ring" Property="Background" Value="#294FCE"/>
+                <Setter TargetName="Ring" Property="BorderBrush" Value="#294FCE"/>
+                <Setter TargetName="Mark" Property="Foreground" Value="White"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Ring" Property="BorderBrush" Value="#294FCE"/>
+                <Setter TargetName="Ring" Property="BorderThickness" Value="2"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
 
   <Grid x:Name="Dashboard">
@@ -97,6 +131,25 @@
               ToolTip="한도 표시, 자동 계정 전환, 새로고침 및 실행 파일 설정" AutomationProperties.Name="설정">
             <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="17"/>
           </Button>
+          <Button Content="?" Click="HelpClick" Width="34" Height="34" Margin="10,0,0,0" FontSize="19"
+                  ToolTip="화면 사용법" AutomationProperties.Name="화면 사용법" Foreground="#294FCE">
+            <Button.Template>
+              <ControlTemplate TargetType="Button">
+                <Border x:Name="Circle" BorderThickness="1" CornerRadius="17" Background="#F2F6FF" BorderBrush="#B6C8EB">
+                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Circle" Property="Background" Value="#DEE9FF"/>
+                  </Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Circle" Property="BorderBrush" Value="#294FCE"/>
+                    <Setter TargetName="Circle" Property="BorderThickness" Value="2"/>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Button.Template>
+          </Button>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -116,6 +169,7 @@
           <TextBlock Text="계정 추가" Margin="9,0,0,0" FontSize="14"/>
         </StackPanel>
       </Button>
+      <local:Hint Topic="Add" DockPanel.Dock="Right" Margin="0,0,4,0"/>
     </DockPanel>
     <Border Grid.Row="2" Background="#E8EDF6" CornerRadius="10" Margin="32,0,32,16" Padding="17,10,10,10">
       <StackPanel>
@@ -124,17 +178,20 @@
                 Click="ChooseClick" Margin="10,0,0,0"/>
         <Path VerticalAlignment="Center" Data="M1,4 Q1,2 3,2 L8,2 11,5 19,5 Q21,5 21,7 L21,16 Q21,18 19,18 L3,18 Q1,18 1,16 Z M1,8 L21,8"
               StrokeThickness="1.5" Stroke="#405881" StrokeLineJoin="Round" Fill="#F6F9FF"/>
-        <TextBlock Text="작업 폴더" Margin="10,0,15,0" VerticalAlignment="Center" FontSize="13" FontWeight="Bold"/>
+        <TextBlock Text="작업 폴더" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="13" FontWeight="Bold"/>
+        <local:Hint Topic="Folder" Margin="0,0,7,0"/>
         <Border Width="1" Height="14" Background="#C5CFE2" Margin="0,0,14,0"/>
         <TextBlock x:Name="Folder" FontSize="14" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#405276"/>
       </DockPanel>
       <Border Height="1" Background="#D4DDEB" Margin="0,9,0,9"/>
       <DockPanel>
         <CheckBox x:Name="Sharing" Content="세션 공유" VerticalAlignment="Center" VerticalContentAlignment="Center"
-                  FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="켜면 같은 작업 폴더에서 선택한 대화가 계정 간에 이어집니다."/>
+                  FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="Desktop의 Code 탭에 저장한 세션을 계정 간에 공유합니다."/>
+        <local:Hint Topic="Share"/>
+        <local:Hint Topic="Connect" DockPanel.Dock="Right" Margin="2,0,0,0"/>
         <Button x:Name="ConnectSession" Content="기존 세션 연결" DockPanel.Dock="Right" Height="31" Padding="12,0"
                 Click="ConnectClick" Margin="10,0,0,0"/>
-        <ComboBox x:Name="SessionList" Height="31" Width="255" Margin="16,0,13,0" FontSize="13"
+        <ComboBox x:Name="SessionList" Height="31" Width="235" Margin="7,0,12,0" FontSize="13"
                   Padding="8,4" Background="White" BorderBrush="#CCD7EB" VerticalContentAlignment="Center"
                   AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged"/>
         <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
@@ -142,9 +199,10 @@
       <DockPanel x:Name="RelayPanel" Visibility="Collapsed" Margin="0,8,0,0">
         <Button x:Name="CancelRelay" Content="전환 취소" DockPanel.Dock="Right" Height="29" Padding="12,0"
                 Click="CancelRelayClick" Margin="10,0,0,0" Visibility="Collapsed"/>
-        <Border Background="#D5E5FC" CornerRadius="5" Padding="8,4" VerticalAlignment="Center" Margin="0,0,12,0">
+        <Border Background="#D5E5FC" CornerRadius="5" Padding="8,4" VerticalAlignment="Center">
           <TextBlock Text="자동 전환" FontSize="12" Foreground="#204AB2" FontWeight="Bold"/>
         </Border>
+        <local:Hint Topic="Switch" Margin="0,0,6,0"/>
         <TextBlock x:Name="RelayText" Foreground="#284367" VerticalAlignment="Center" TextWrapping="Wrap"
                    FontSize="13" AutomationProperties.LiveSetting="Polite"/>
       </DockPanel>
@@ -152,7 +210,7 @@
     </Border>
     <Border x:Name="Notice" Visibility="Collapsed" Grid.Row="3" Background="#FFF2DC" CornerRadius="7" Padding="13,8"
         Margin="32,0,32,12">
-      <TextBlock x:Name="NoticeText" Foreground="#84420E" FontSize="13" TextWrapping="Wrap"/>
+      <TextBlock x:Name="NoticeText" Foreground="#84420E" FontSize="13" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
     </Border>
     <Border Background="White" BorderBrush="#DCE2ED" BorderThickness="1" CornerRadius="12" Grid.Row="4" Margin="32,0">
       <DockPanel>
@@ -165,11 +223,26 @@
               <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="137"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Text="계정" Style="{StaticResource ColHeader}" Margin="22,0,0,0"/>
-            <TextBlock Text="5시간" Grid.Column="1" Style="{StaticResource ColHeader}"/>
-            <TextBlock Text="주간 전체" Grid.Column="2" Style="{StaticResource ColHeader}"/>
-            <TextBlock Text="모델별 주간" Grid.Column="3" Style="{StaticResource ColHeader}"/>
-            <TextBlock Text="Claude Code" Grid.Column="4" Style="{StaticResource ColHeader}" Margin="6,0,0,0"/>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="계정" Style="{StaticResource ColHeader}" Margin="22,0,0,0"/>
+              <local:Hint Topic="Account"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+              <TextBlock Text="5시간" Style="{StaticResource ColHeader}"/>
+              <local:Hint Topic="Five"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal">
+              <TextBlock Text="주간 전체" Style="{StaticResource ColHeader}"/>
+              <local:Hint Topic="Week"/>
+            </StackPanel>
+            <StackPanel Grid.Column="3" Orientation="Horizontal">
+              <TextBlock Text="모델별 주간" Style="{StaticResource ColHeader}"/>
+              <local:Hint Topic="Model"/>
+            </StackPanel>
+            <StackPanel Grid.Column="4" Orientation="Horizontal">
+              <TextBlock Text="Claude Code" Style="{StaticResource ColHeader}" Margin="6,0,0,0"/>
+              <local:Hint Topic="Launch"/>
+            </StackPanel>
           </Grid>
         </Border>
         <Grid>

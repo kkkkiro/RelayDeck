@@ -98,6 +98,7 @@ public partial class MainWindow
     bool scanning;
     readonly DesktopExit.Activity desktopActivity=new();
     HashSet<string> openDesktops=new(StringComparer.OrdinalIgnoreCase);
+    string otherSdkFolders="";
 
     bool UpdateActivity()
     {
@@ -130,10 +131,15 @@ public partial class MainWindow
         try
         {
             var profiles=settings.Profiles.ToArray();
-            var result=await Task.Run(()=>desktopActivity.Scan(FindDesktops(profiles,requireCards:false),DesktopExecutable));
+            var (result,other)=await Task.Run(()=>{
+                var open=desktopActivity.Scan(FindDesktops(profiles,requireCards:false),DesktopExecutable);
+                return (open,SessionActivity.OtherSdkFolders(profiles,open));
+            });
             if(closed.IsCancellationRequested || !profiles.SequenceEqual(settings.Profiles))return;
             openDesktops=result;
-            if(UpdateActivity())Repaint();
+            bool warningChanged=otherSdkFolders!=other;
+            otherSdkFolders=other;
+            if(UpdateActivity() || warningChanged)Repaint();
         }
         finally {scanning=false;}
     }
@@ -167,7 +173,7 @@ public partial class MainWindow
         SessionHint.Text=current==null && desktopStatus!="" ? desktopStatus :
             !settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
             running ? label+"터미널 사용 중 · 전환하려면 /exit로 종료하세요." :
-            current==null ? "이 폴더의 대화를 다른 계정에서도 이어갈 수 있습니다." :
+            current==null ? "다른 계정에서도 이 대화를 이어갈 수 있습니다." :
             label+"대화가 선택한 계정에 전달됩니다.";
         SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");
         foreach(var row in accounts)

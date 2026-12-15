@@ -192,6 +192,7 @@ public partial class MainWindow : Window
         ClockLabel.Text="PC 현지 시각  " + now.LocalDateTime.ToString("M'/'d  HH:mm");
         IntervalLabel.Text=settings.Interval==0 ? "수동 새로고침" : settings.Interval+"분마다 자동 조회";
         string msg=!saved ? "설정을 저장하지 못했습니다. 폴더 접근 권한을 확인하세요." :
+            otherSdkFolders!="" ? $"별도 Claude 작업이 {otherSdkFolders} 설정 폴더를 사용 중입니다. 이 계정의 한도가 줄어들 수 있습니다." :
             cli==null && !updating ? "Claude Code를 찾지 못했습니다. 위의 설정 버튼에서 claude.exe를 선택하세요." :
             settings.Folder.Length>0 && !Directory.Exists(settings.Folder) ? "작업 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요." :
             accounts.Any(r=>r.Error!=null && r.Checked!=null) ? "일부 계정을 새로 확인하지 못했습니다. 회색 막대는 마지막으로 확인된 값입니다." : "";

@@ -5,7 +5,15 @@ namespace RelayDeck;
 
 internal static class SessionActivity
 {
-    internal readonly record struct Detected(bool Desktop,bool Working);
+    internal readonly record struct Detected(bool Desktop,bool Working,bool Sdk);
+
+    // A marker identifies a config folder, not the account billed by the service.
+    public static string OtherSdkFolders(Profile[] profiles,HashSet<string> open)
+    {
+        if(open.Count==0)return "";
+        return string.Join(", ",profiles.Where(p=>!open.Contains(p.Directory) &&
+            Discover([p]).Any(s=>s.Sdk && s.Working)).Select(p=>p.Label));
+    }
 
     // Markers help warn before shutdown. Their directory does not identify a Desktop account.
     public static List<Detected> Discover(IEnumerable<Profile> profiles)
@@ -43,7 +51,8 @@ internal static class SessionActivity
             using var process=Process.GetProcessById(pid);
             if(process.HasExited || process.StartTime.ToFileTimeUtc()!=start)return null;
             bool desktop=item.Str("entrypoint")=="claude-desktop";
-            return new(desktop,item.Str("status") is "busy" or "working" or "running" or "waiting");
+            return new(desktop,item.Str("status") is "busy" or "working" or "running" or "waiting",
+                item.Str("entrypoint")=="sdk-cli");
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or
             ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }

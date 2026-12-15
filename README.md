@@ -8,6 +8,8 @@ RelayDeck 1.7 Desktop은 계정별 실행 상태와 잔여 한도를 표시하�
 
 ## 시작하기
 
+오른쪽 위 원형 **?**를 누르면 화면 사용법이 열립니다. 기능 옆 원형 **!**에 마우스를 올리면 해당 기능을 짧게 설명합니다. [화면 사용법 보기](docs/guide-screen.png)
+
 Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10)이 필요합니다.
 
 1. `RelayDeck.exe`를 실행합니다. 기본 Claude Code 설정 폴더가 있으면 자동으로 연결됩니다.
@@ -16,7 +18,7 @@ Windows x64에 [Claude Code](https://code.claude.com/docs/en/setup)와 [.NET 10 
 
 Chrome에 이미 Claude가 로그인되어 있으면 계정 선택을 건너뛸 수 있습니다. 기존 로그인을 유지한 채 다른 계정을 추가하려면 **시크릿 창**을 선택하세요. 이미 등록한 행에서는 **••• → 시크릿 창에서 로그인**을 사용하세요. 시크릿 창은 이번 로그인에만 적용됩니다. [계정 추가 화면과 사용법](docs/guide.md#시작하기)
 
-Claude Desktop을 연 계정만 상단과 표에 **● 실행 중**으로 표시합니다. 하위 프로세스와 터미널은 제외합니다. [실행 중인 계정 확인](docs/guide.md#실행-중인-계정-확인)
+Claude Desktop을 연 계정만 상단과 표에 **● 실행 중**으로 표시합니다. 다른 계정 폴더의 별도 Claude 작업을 감지하면 경고가 표시됩니다. [실행 중인 계정 확인](docs/guide.md#실행-중인-계정-확인)
 
 시작할 때 새 버전을 자동 확인합니다. 하단 **새 버전 업데이트**를 누르면 변경 내용을 확인하고 설치할 수 있습니다. 비공개 저장소에 접근 가능한 GitHub CLI 로그인이 필요합니다. [업데이트 방법](docs/guide.md#relaydeck-업데이트)
 
