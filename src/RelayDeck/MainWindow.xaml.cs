@@ -107,7 +107,7 @@ public partial class MainWindow : Window
             opt.Click+=(_,_)=>act();
             m.Items.Add(opt);
         }
-        bool ready=!r.Busy && !r.SigningIn && !r.Launching && !switchingDesktop;
+        bool ready=!connectingResets && !r.Busy && !r.SigningIn && !r.Launching && !switchingDesktop;
         if(!settings.TerminalMode)
         {
             Item("기존 창 유지하고 열기",async ()=>await OpenDesktop(r,keepOpen:true),
@@ -201,6 +201,7 @@ public partial class MainWindow : Window
         LastUpdate.Text=updating||active>0 ? "계정 확인 중…" :
             last is { } t ? "최근 조회  " + t.LocalDateTime.ToString("HH:mm:ss") : "";
         bool processing=active!=0||updating;
+        UpdateResetButton(processing);
         Refresh.IsEnabled=!processing && accounts.Count!=0;
         Settings.IsEnabled=!processing && !accounts.Any(r=>r.SigningIn||r.Launching);
         Add.IsEnabled=!updating && !opening;
@@ -270,12 +271,12 @@ public partial class MainWindow : Window
             {
                 var result=await cli.Fetch(r.Profile,closed.Token);
                 r.WebStatus=null;
-                if(testRoot==null && result.Grants==null && result.Error==null && result.User is {} user &&
+                if((testRoot==null || TestResetPage!=null) && result.Grants==null && result.Error==null && result.User is {} user &&
                    ResetWeb.Key(r.Profile,user) is {} key && settings.ResetWebProfiles.Contains(key))
                 {
-                    var read=await ResetWeb.Read(storageRoot,key,user,result.Limits,closed.Token);
+                    var read=await ReadResetPage(key,user,result.Limits);
                     r.WebStatus=read.Status;
-                    if(read.Grants!=null)result=result with {Grants=read.Grants};
+                    if(read.Grants!=null)result=result with {Grants=read.Grants,WebReading=Now};
                 }
                 if(testRoot==null && !switchingDesktop && result.Grants==null)
                     result=await DesktopResets.Supplement(r.Profile,result,closed.Token);

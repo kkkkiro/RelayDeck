@@ -54,6 +54,7 @@ internal sealed class AccountRow : Border
     internal Action? ConnectResets;
     internal string? WebStatus;
     DateTimeOffset? desktopReading;
+    internal DateTimeOffset? WebReading {get;private set;}
     readonly ContentControl resetReading=new() {HorizontalAlignment=HorizontalAlignment.Left,
         VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(10,0,0,0)};
     public DateTimeOffset? Checked { get; private set; }
@@ -140,6 +141,7 @@ internal sealed class AccountRow : Border
         {
             Grants=data.Grants;
             desktopReading=data.DesktopReading;
+            WebReading=data.WebReading;
         }
         if (!keep)
         {
@@ -156,7 +158,7 @@ internal sealed class AccountRow : Border
         if(inventory==null)
         {
             panel.Children.Add(Ui.Text(Who==null ? "—" : Busy ? "조회 중…" : WebStatus??"정보 없음",13,Sub));
-            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "개인 계정별로 전용 창에서 Claude 웹에 한 번 로그인하면 이후에는 자동으로 확인합니다.\nDesktop의 설정 → 사용량을 열어 놓고 새로고침해도 됩니다.";
+            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "계정별로 한 번 인증하면 이후에는 자동 조회합니다. 연결 창에서 ‘Chrome에서 Gmail 선택’으로 인증 메일을 확인하세요.\nDesktop의 설정 → 사용량을 열어 놓고 새로고침해도 됩니다.";
             if(!Busy && Error==null && ResetWeb.Key(Profile,Who)!=null && ConnectResets!=null)
             {
                 var connect=new Button {Content=WebStatus==null ? "자동 조회 연결" : "다시 연결",FontSize=12,
@@ -198,7 +200,12 @@ internal sealed class AccountRow : Border
                     tip+="\n"+g.Kind+"  "+g.Count+"장"+(g.Estimated ? " 추정" : "")+"  ·  "+
                         (g.Ends is {} at ? at.LocalDateTime.ToString("yyyy-MM-dd HH:mm")+" 만료" : "만료 시각 미제공");
             }
-            if(desktopReading is {} observed)
+            if(WebReading is {} web)
+            {
+                panel.Children.Add(Ui.Text((stale ? "이전 값 " : "웹 확인 ")+web.LocalDateTime.ToString("HH:mm:ss"),11,Sub));
+                tip+="\nClaude 웹 확인  "+web.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            else if(desktopReading is {} observed)
             {
                 string source="Desktop "+observed.LocalDateTime.ToString("M/d HH:mm");
                 panel.Children.Add(Ui.Text(source,11,Sub));

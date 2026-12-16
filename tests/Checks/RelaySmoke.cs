@@ -14,7 +14,7 @@ internal static class RelaySmoke
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -34,6 +34,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_ROOT",root);
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
+        if(mode=="reset-batch")return ResetWebChecks.Batch(app,opts,root,report);
         if(mode is "settings" or "rename" or "help" or "grants")return SettingsTest(app,opts,report,mode);
         if(mode is "desktop" or "desktop-switch" or "desktop-keep")return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
@@ -524,6 +525,8 @@ internal static class RelaySmoke
         if(args is ["--version"]){Console.WriteLine("2.1.310");return 0;}
         var name=Path.GetFileName(profile);
         var login=Login(name);
+        if(mode=="reset-batch" && name is "A" or "B" or "C")login=login with {
+            Organization=$"00000000-0000-0000-0000-00000000000{name}"};
         if(args is ["auth","status"])
         {
             if(mode.StartsWith("desktop"))File.WriteAllText(Path.Combine(profile,"auth-confirmed"),"");
@@ -534,6 +537,12 @@ internal static class RelaySmoke
         if(args.Contains("-p"))
         {
             Console.ReadLine();
+            if(mode=="reset-batch")
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",
+                    subtype="success",response=new {rate_limits=new {seven_day=new {utilization=34,resets_at=ResetWebChecks.Period}}}}}));
+                return 0;
+            }
             int used=(name=="A" && mode!="throttle") || mode=="empty" ? 100 : name=="C" ? 75 : 10;
             var reset=DateTimeOffset.UtcNow.AddMinutes(name=="C" ? 15 : 120);
             Console.WriteLine(JsonSerializer.Serialize(new {type="control_response",response=new {request_id="dashboard",

@@ -107,6 +107,24 @@ internal sealed record LoginBrowser(string Exe,bool Edge,LoginMode Mode)
         return null;
     }
 
+    // Gmail is selected by the user in regular Chrome. No mailbox identifier,
+    // redirect supplied by a page, or authentication material is passed here.
+    internal ProcessStartInfo GmailOptions()
+    {
+        if(Edge || Mode!=LoginMode.Regular)throw new InvalidOperationException();
+        var start=new ProcessStartInfo(Exe){UseShellExecute=false};
+        start.ArgumentList.Add("https://accounts.google.com/AccountChooser?service=mail&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F");
+        start.Environment.Remove(BrowserLogin.Channel);
+        Claude.SetAccount(start,null);
+        return start;
+    }
+
+    internal static void ChooseGmail()
+    {
+        var chrome=Resolve(LoginMode.Regular)??throw new FileNotFoundException();
+        using var process=Process.Start(chrome.GmailOptions())??throw new IOException();
+    }
+
     internal ProcessStartInfo Options(string url,string? directory=null)
     {
         if(!BrowserLogin.IsLoginUrl(url))throw new InvalidDataException();

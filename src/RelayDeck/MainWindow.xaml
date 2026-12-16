@@ -198,7 +198,7 @@
         <Border Background="#E2E8F6" Padding="9,2" CornerRadius="6" Margin="12,3,0,0" VerticalAlignment="Center">
           <TextBlock x:Name="CountLabel" FontWeight="Bold" Foreground="#395180" FontSize="14"/>
         </Border>
-        <TextBlock x:Name="RunningLabel" MaxWidth="410" TextTrimming="CharacterEllipsis"
+        <TextBlock x:Name="RunningLabel" MaxWidth="320" TextTrimming="CharacterEllipsis"
                    Margin="18,4,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"
                    Foreground="#087460" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
@@ -209,6 +209,8 @@
         </StackPanel>
       </Button>
       <local:Hint Topic="Add" DockPanel.Dock="Right" Margin="0,0,4,0"/>
+      <Button x:Name="ConnectAllResets" DockPanel.Dock="Right" Click="ConnectAllResetsClick"
+              Padding="12,0" Height="37" Margin="8,0,12,0" Visibility="Collapsed" FontSize="13"/>
     </DockPanel>
     <Border Grid.Row="2" Background="#E8EDF6" CornerRadius="10" Margin="32,0,32,16" Padding="17,10,10,10">
       <StackPanel>

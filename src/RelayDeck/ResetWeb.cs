@@ -16,6 +16,7 @@ internal static class ResetWeb
     internal const string Page="https://claude.ai/settings/usage";
     internal const string Reconnect="웹 다시 연결";
     internal const string Unavailable="웹 조회 불가";
+    internal static bool IsLinked(bool saved,string? status)=>saved && status!=Reconnect;
 
     internal static string? Key(Profile p,Identity? who)
     {
@@ -80,26 +81,56 @@ internal static class ResetWeb
     // only from the account's explicit connection action.
     internal static async Task<(List<ResetGrant>? Grants,string? Status)> Read(
         string root,string key,Identity who,List<WindowLimit> limits,CancellationToken token,Window? owner=null,
-        Action<CoreWebView2>? configure=null)
+        Action<CoreWebView2>? configure=null,string? progress=null)
     {
         bool setup=owner!=null;
         using var end=CancellationTokenSource.CreateLinkedTokenSource(token);
         end.CancelAfter(setup ? TimeSpan.FromMinutes(8) : TimeSpan.FromSeconds(20));
         var result=new TaskCompletionSource<(List<ResetGrant>?,string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var window=new Window {
-            Title="초기화권 자동 조회 연결  ·  "+who.Email,Width=960,Height=800,
-            MinWidth=600,MinHeight=410,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Title="초기화권 자동 조회 연결  ·  "+who.Email,Width=960,Height=Math.Min(838,SystemParameters.WorkArea.Height-8),
+            MinWidth=675,MinHeight=450,WindowStartupLocation=WindowStartupLocation.CenterOwner,
             ShowInTaskbar=setup,Owner=owner,Background=Brushes.White
         };
-        var header=new DockPanel {Height=74,VerticalAlignment=VerticalAlignment.Top,
-            Background=Ui.Brush("#EFF4FF"),LastChildFill=true};
-        var retry=new Button {Content="사용량 다시 확인",Margin=new Thickness(10,15,16,15),Padding=new Thickness(12,4,12,4)};
-        DockPanel.SetDock(retry,Dock.Right);
-        header.Children.Add(retry);
-        var note=Ui.Text(who.Email+" 계정으로 로그인하세요. Google 로그인이 막히면 이메일 인증을 선택하세요.\n자동 조회를 위해 전용 창에 로그인이 유지됩니다. 연결되면 창이 닫힙니다.",13);
-        note.Margin=new Thickness(16,0,0,0);
+        var header=new StackPanel {VerticalAlignment=VerticalAlignment.Top,Background=Ui.Brush("#EFF4FF")};
+        var line=new DockPanel {Margin=new Thickness(16,12,16,7)};
+        header.Children.Add(line);
+        Button ActionButton(string text,bool primary=false)
+        {
+            var b=new Button{Content=text,FontSize=13,Height=34,Padding=new Thickness(11,2,11,2),
+                Foreground=primary ? Brushes.White : Ui.Brush("#214390"),
+                Background=primary ? Ui.Brush("#294FCE") : Brushes.White,
+                BorderBrush=primary ? Ui.Brush("#294FCE") : Ui.Brush("#C9D7ED"),Margin=new Thickness(8,0,0,0)};
+            DockPanel.SetDock(b,Dock.Right);
+            line.Children.Add(b);
+            return b;
+        }
+        var retry=ActionButton("다시 확인");
+        var gmail=ActionButton("Chrome에서 Gmail 선택",true);
+        var copy=ActionButton("주소 복사");
+        if(progress!=null)
+        {
+            var label=Ui.Tag(progress,"#244FCE","#DBE6FF");
+            label.Margin=new Thickness(0,0,8,0);
+            line.Children.Add(label);
+        }
+        var email=Ui.Text(who.Email,14,"#18243C",true);
+        email.ToolTip=who.Email;
+        line.Children.Add(email);
+        var note=Ui.Text("① 아래에 위 주소를 입력하고 ‘이메일로 계속하기’를 누르세요.\n② ‘Chrome에서 Gmail 선택’에서 같은 계정으로 Claude 메일을 열고, 인증 코드가 나오면 이 창에 입력하세요.",13);
+        note.Margin=new Thickness(16,0,16,12);
         note.TextWrapping=TextWrapping.Wrap;
+        note.TextTrimming=TextTrimming.None;
         header.Children.Add(note);
+        copy.Click+=(_,_)=>{
+            try {Clipboard.SetText(who.Email);copy.Content="복사 완료";}
+            catch(Exception){note.Text="주소를 복사할 수 없습니다. 위 이메일 주소를 직접 입력하세요.";}
+        };
+        gmail.ToolTip="일반 Chrome에서 인증 메일을 받을 계정을 고릅니다. RelayDeck은 메일이나 인증 코드를 읽지 않습니다.";
+        gmail.Click+=(_,_)=>{
+            try {LoginBrowser.ChooseGmail();}
+            catch(Exception){note.Text="일반 Chrome을 열지 못했습니다. 평소 쓰는 Chrome의 Gmail에서 인증 메일을 확인하세요.";}
+        };
         var client=new Grid();
         client.Children.Add(header);
         window.Content=client;
@@ -109,13 +140,14 @@ internal static class ResetWeb
         {
             if(controller==null || closed)return;
             var dpi=VisualTreeHelper.GetDpi(window);
-            var top=setup ? (int)Math.Ceiling(header.Height*dpi.DpiScaleY) : 0;
+            var top=setup ? (int)Math.Ceiling(header.ActualHeight*dpi.DpiScaleY) : 0;
             int width=setup ? (int)(header.ActualWidth*dpi.DpiScaleX) : 1080;
             int height=setup ? (int)(client.ActualHeight*dpi.DpiScaleY) : 760;
             controller.Bounds=new System.Drawing.Rectangle(0,top,Math.Max(width,1),Math.Max(1,height-top));
         }
         window.Closed+=(_,_)=>{closed=true;end.Cancel();};
         client.SizeChanged+=(_,_)=>Resize();
+        header.SizeChanged+=(_,_)=>Resize();
         window.SizeChanged+=(_,_)=>Resize();
         void Problem(string text,string status)
         {
@@ -127,7 +159,7 @@ internal static class ResetWeb
         {
             var folder=Folder(root,key);
             if(!setup && !Directory.Exists(folder))return (null,Reconnect);
-            if(setup)window.Show();
+            if(setup){window.Show();window.UpdateLayout();}
             var hwnd=new WindowInteropHelper(window).EnsureHandle();
             var env=await CoreWebView2Environment.CreateAsync(null,folder).WaitAsync(end.Token);
             var pending=env.CreateCoreWebView2ControllerAsync(hwnd);

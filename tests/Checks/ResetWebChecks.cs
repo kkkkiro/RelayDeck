@@ -17,6 +17,21 @@ internal static class ResetWebChecks
     {
         var profile=new Profile("A",Path.GetFullPath("artifacts/Checks/A"));
         string path=ResetWeb.Key(profile,Person)!;
+        var chrome=new LoginBrowser("chrome.exe",false,LoginMode.Regular);
+        var chooser=chrome.GmailOptions();
+        check(!chooser.UseShellExecute && chooser.ArgumentList.SequenceEqual(new[]{
+            "https://accounts.google.com/AccountChooser?service=mail&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F"}) &&
+            !chooser.Environment.ContainsKey("CLAUDE_CONFIG_DIR") && !chooser.Environment.ContainsKey(BrowserLogin.Channel),
+            "open a fixed Google chooser in ordinary Chrome, without account identifiers or a temporary browser profile");
+        bool Rejected(LoginBrowser value)
+        {
+            try {value.GmailOptions();return false;} catch(InvalidOperationException){return true;}
+        }
+        check(Rejected(chrome with {Edge=true}) && Rejected(chrome with {Mode=LoginMode.Private}),
+            "no silent substitution of other browser or incognito for the user's Chrome sessions");
+        check(!ResetWeb.IsLinked(false,null) && ResetWeb.IsLinked(true,null) &&
+            !ResetWeb.IsLinked(true,ResetWeb.Reconnect) && ResetWeb.IsLinked(true,ResetWeb.Unavailable),
+            "only new or expired logins need user action, a transient error keeps the link");
         check(path.Length==64 && path.All(Uri.IsHexDigit) && path==ResetWeb.Key(profile with {Label="new"},Person) &&
             path!=ResetWeb.Key(profile,Person with {Email="next@example.invalid"}) &&
             path!=ResetWeb.Key(profile with {Directory=Path.GetFullPath("artifacts/Checks/B")},Person) &&
@@ -57,6 +72,75 @@ internal static class ResetWebChecks
             ResetWeb.Decode(Encoding.UTF8.GetBytes(Body("""{"eligible":true,"grants":[]}""")),
                 [new("week","",34,Period.AddDays(1))])==null,
             "missing, restricted, malformed or mismatched web results stay unknown");
+    }
+
+    internal static int Batch(Application app,Preferences settings,string root,string report)
+    {
+        var requests=new Dictionary<string,int>();
+        var setupOrder=new List<string>();
+        bool failB=false;
+        void Local(CoreWebView2 web,Identity who)
+        {
+            string name=who.Email[..1];
+            if(app.Windows.OfType<Window>().Any(w=>w.IsVisible && w.Title.EndsWith(who.Email)))setupOrder.Add(name);
+            web.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
+            web.WebResourceRequested+=(_,e)=>{
+                bool page=e.Request.Uri==ResetWeb.Page;
+                bool usage=e.Request.Uri==Url(who) && e.Request.Method=="GET";
+                string mime=page ? "text/html" : "application/json";
+                if(usage)requests[name]=requests.GetValueOrDefault(name)+1;
+                var body=page ? "<!doctype html><script>fetch('"+Url(who)+"').then(r=>r.json())</script>" :
+                    usage ? Body(JsonSerializer.Serialize(new {eligible=true,grants=new[]{
+                        new {type=name switch {"A"=>"full","B"=>"fable",_=>"weekly"},
+                            resets_left=(name[0]-'A')*10+requests[name],ends_at=Period}
+                    }})) : "";
+                var status=page||usage ? (usage && failB && name=="B" ? 401 : 200) : 404;
+                e.Response=web.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(body)),
+                    status,"Test","Content-Type: "+mime+"\r\nContent-Length: "+Encoding.UTF8.GetByteCount(body)+"\r\nCache-Control: no-store\r\n");
+            };
+        }
+        settings.TerminalMode=false;
+        var window=new MainWindow(settings,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,TestResetPage=Local};
+        window.Loaded+=async (_,_)=>{
+            try
+            {
+                var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
+                async Task Ready()
+                {
+                    using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(50));
+                    while(!window.ConnectAllResets.IsEnabled || rows.Any(r=>r.Who==null || r.Busy))
+                        await Task.Delay(100,timeout.Token);
+                }
+                void Start()=>window.ConnectAllResets.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                await Ready();
+                if(!window.ConnectAllResets.Content.ToString()!.EndsWith("0/3"))throw new Exception("expected 0/3");
+                Start();
+                await Ready();
+                if(!setupOrder.SequenceEqual(["A","B","C"]) || !window.ConnectAllResets.Content.ToString()!.EndsWith("3/3") ||
+                   !rows.Select(r=>r.Grants?.Single().Count).SequenceEqual(new int?[]{2,12,22}) ||
+                   rows.Any(r=>r.WebReading==null) || Preferences.Load(root).ResetWebProfiles.Count!=3 ||
+                   !rows.Select(r=>r.Grants!.Single().Kind).SequenceEqual(["전체","Fable","주간"]))
+                    throw new Exception("initial setup and automatic follow-up did not match "+
+                        string.Join(",",setupOrder)+" "+window.ConnectAllResets.Content+" "+
+                        string.Join(",",rows.Select(r=>r.WebReading==null ? r.WebStatus : r.Grants?.Single().Count.ToString())));
+                failB=true;
+                Start();
+                await Ready();
+                if(rows[1].Grants!=null || rows[1].WebStatus!=ResetWeb.Reconnect || rows[1].WebReading!=null ||
+                    !rows.Select(r=>r.Grants?.Single().Count).SequenceEqual(new int?[]{3,null,23}) ||
+                    !window.ConnectAllResets.Content.ToString()!.EndsWith("2/3"))
+                    throw new Exception("an expired login must affect only its own row");
+                failB=false;
+                Start();
+                await Ready();
+                if(!setupOrder.SequenceEqual(["A","B","C","B"]) || !rows.Select(r=>r.Grants?.Single().Count)
+                    .SequenceEqual(new int?[]{4,15,24}))throw new Exception("re-auth should only touch B and refresh all three");
+                File.WriteAllText(report,"PASS connection order A/B/C, separate readings, automatic recheck, isolated expiry and reconnect B");
+                app.Shutdown(0);
+            }
+            catch(Exception ex){File.WriteAllText(report,ex.ToString());app.Shutdown(1);}
+        };
+        return app.Run(window);
     }
 
     // Standalone Windows smoke test. Use new browser directories and handle

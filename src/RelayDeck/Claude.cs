@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace RelayDeck;
 
 internal sealed record Readout(Identity? User, List<WindowLimit> Limits, string? Error = null, bool LoginNeeded = false,
-    List<ResetGrant>? Grants = null,DateTimeOffset? DesktopReading=null);
+    List<ResetGrant>? Grants = null,DateTimeOffset? DesktopReading=null,DateTimeOffset? WebReading=null);
 internal sealed record Claude(string Exe, string? Script = null)
 {
     internal string QueryFolder { get; init; } = Path.Combine(Preferences.Root,"Query");
