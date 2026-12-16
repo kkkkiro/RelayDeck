@@ -22,7 +22,6 @@
 - [Claude Code](https://code.claude.com/docs/en/setup)
 - [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10)
 - 초기화권 웹 조회를 쓰려면 Microsoft Edge WebView2 런타임
-- 앱 안에서 업데이트하려면 로그인된 [GitHub CLI](https://cli.github.com/)
 
 ## 설치
 
@@ -70,12 +69,12 @@ Claude Code 응답에 초기화권이 포함되면 자동으로 표시합니다.
 
 ## 업데이트
 
-시작할 때 새 릴리스를 확인하고, 하단 **새 버전 업데이트**에서 변경 내용을 본 뒤 설치할 수 있습니다. 이 기능은 PC에 설치된 GitHub CLI로 릴리스를 내려받으므로 `gh auth login`이 되어 있어야 합니다. GitHub CLI가 없으면 [릴리스 페이지](https://github.com/kkkkiro/RelayDeck/releases)에서 새 실행 파일을 받아 교체하세요. [업데이트 방법](docs/guide.md#relaydeck-업데이트)
+시작할 때 새 릴리스를 확인하고, 하단 **새 버전 업데이트**에서 변경 내용을 본 뒤 설치할 수 있습니다. GitHub 로그인이나 별도 프로그램은 필요 없습니다. 내려받은 파일은 크기와 SHA-256을 확인한 뒤에만 설치합니다. 1.7.0-desktop.18 이하에서 올라올 때는 한 번만 [릴리스 페이지](https://github.com/kkkkiro/RelayDeck/releases)에서 실행 파일을 직접 받아 교체하거나, 로그인된 GitHub CLI가 있어야 합니다. [업데이트 방법](docs/guide.md#relaydeck-업데이트)
 
 ## 데이터와 보안
 
 - **로그인은 공식 도구가 처리합니다.** 계정별로 `CLAUDE_CONFIG_DIR`를 지정해 Claude Code를 실행하고, 로그인과 사용량 조회는 Claude Code가 수행합니다. RelayDeck은 비밀번호, OAuth 토큰, 브라우저 쿠키를 읽거나 복사하지 않습니다.
-- **계정 정보를 외부로 보내지 않습니다.** 통신 대상은 Claude Code와 Claude 웹, 그리고 업데이트 확인용 GitHub입니다.
+- **계정 정보를 외부로 보내지 않습니다.** 통신 대상은 Claude Code와 Claude 웹, 그리고 업데이트 확인용 GitHub입니다. GitHub에는 로그인 정보 없이 요청합니다.
 - **사용량 조회는 모델을 호출하지 않습니다.** Claude Code의 실험적 `get_usage` 요청을 쓰며 프롬프트를 보내지 않습니다.
 - **초기화권 웹 조회는 공식 사용량 페이지를 불러옵니다.** 다른 앱인 것처럼 표시해서 요청하지 않습니다.
 - **저장 위치**는 `%LOCALAPPDATA%\RelayDeck`입니다. 앱 설정은 `dashboard.json`, 계정별 Claude 설정은 `Profiles`, 웹 연결 로그인은 `ResetBrowser`에 있습니다. `Profiles`와 `ResetBrowser`에는 로그인 상태가 들어 있으니 다른 사람과 공유하지 마세요.

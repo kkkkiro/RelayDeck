@@ -57,7 +57,7 @@ RelayDeck에서 **실행**, **새 창**, **기존 창 유지하고 열기**를 �
 
 ## RelayDeck 업데이트
 
-시작할 때 GitHub 저장소의 최신 정식 릴리스를 자동 확인합니다. 하단 **업데이트 확인**으로 다시 확인할 수 있습니다. 이 기능은 PC에 설치된 [GitHub CLI](https://cli.github.com/)로 릴리스를 내려받으므로 `gh auth login`으로 로그인되어 있어야 합니다. GitHub CLI가 없으면 [릴리스 페이지](https://github.com/kkkkiro/RelayDeck/releases)에서 실행 파일을 직접 받아 교체하세요. 연결이 안 되어도 대시보드는 계속 사용할 수 있습니다.
+시작할 때 GitHub 저장소의 최신 정식 릴리스를 자동 확인합니다. 하단 **업데이트 확인**으로 다시 확인할 수 있습니다. GitHub 로그인이나 별도 프로그램 없이 공개 릴리스를 직접 확인하고 내려받습니다. 짧은 시간에 여러 번 확인하면 GitHub가 잠시 제한할 수 있습니다. 1.7.0-desktop.18 이하 버전은 로그인된 [GitHub CLI](https://cli.github.com/)로 내려받으므로, 그 버전에서 올라올 때는 GitHub CLI가 없으면 [릴리스 페이지](https://github.com/kkkkiro/RelayDeck/releases)에서 실행 파일을 직접 받아 교체하세요. 연결이 안 되어도 대시보드는 계속 사용할 수 있습니다.
 
 **새 버전 업데이트 → 업데이트 후 다시 시작**을 선택하면 파일 크기, GitHub 릴리스의 SHA-256, 제품명과 버전을 확인합니다. 같은 폴더에 이전 실행 파일을 `.bak`으로 백업한 뒤 RelayDeck만 다시 시작합니다. Claude Desktop과 계정 설정은 유지됩니다. 자동 전환을 감시 중인 터미널이 있다면 작업을 마친 뒤 업데이트하세요.
 

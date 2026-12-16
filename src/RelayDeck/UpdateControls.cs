@@ -41,8 +41,8 @@ public partial class MainWindow
         {
             if(closed.IsCancellationRequested)return;
             AppUpdate.Content="업데이트 재확인";
-            AppUpdate.ToolTip="인터넷 연결과 GitHub CLI(gh) 설치 및 로그인을 확인하세요.";
-            if(manual && MessageBox.Show(this,"업데이트를 확인하지 못했습니다. 인터넷 연결과 GitHub CLI(gh) 로그인 상태를 확인하세요.\n\nGitHub 릴리스 페이지를 열까요?",
+            AppUpdate.ToolTip="업데이트를 확인하지 못했습니다. 인터넷 연결을 확인하고 잠시 후 다시 시도하세요.";
+            if(manual && MessageBox.Show(this,"업데이트를 확인하지 못했습니다. 인터넷 연결을 확인하고 잠시 후 다시 시도하세요.\nGitHub가 짧은 시간의 반복 확인을 제한할 수 있습니다.\n\nGitHub 릴리스 페이지를 열까요?",
                 "RelayDeck",MessageBoxButton.YesNo,MessageBoxImage.Information)==MessageBoxResult.Yes)
             {
                 try {using var browser=Process.Start(new ProcessStartInfo(AppRelease.Page){UseShellExecute=true});}
