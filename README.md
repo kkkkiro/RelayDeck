@@ -68,4 +68,4 @@ Windows 대화형 환경에서 추가로 확인하려면 빌드 후 `tests\Check
 | [tests/Checks](tests/Checks) | 로그인 분리, 한도 계산, 세션 재개, 설정 이전, 화면 검사 |
 | [docs/guide.md](docs/guide.md) | 계정 설정, 세션 공유, 문제 해결 |
 
-이 프로젝트는 개인이 만든 비공식 도구입니다.
+이 프로젝트는 개인이 만든 비공식 도구입니다. [MIT 라이선스](LICENSE)로 배포합니다.
