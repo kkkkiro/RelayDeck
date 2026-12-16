@@ -50,14 +50,44 @@ internal static class ResetWeb
             Guid.TryParseExact(org,"D",out organization) && organization!=Guid.Empty;
     }
 
-    internal static List<ResetGrant>? Decode(byte[] bytes,List<WindowLimit> limits)
+    internal const string Withheld="웹 정보 없음";
+    internal const string Mismatch="웹 주기 불일치";
+    internal const string Malformed="웹 형식 오류";
+
+    internal static List<ResetGrant>? Decode(byte[] bytes,List<WindowLimit> limits)=>Decode(bytes,limits,out _);
+    internal static List<ResetGrant>? Decode(byte[] bytes,List<WindowLimit> limits,out string reason)
     {
         try
         {
             using var doc=JsonDocument.Parse(bytes);
-            return UsageLimits.ReadInventory(doc.RootElement,limits);
+            return UsageLimits.ReadInventory(doc.RootElement,limits,out reason);
         }
-        catch(JsonException){return null;}
+        catch(JsonException){reason="json";return null;}
+    }
+
+    // A response that arrived but cannot be used is not a failed request.
+    internal static string StatusFor(string reason)=>
+        reason.StartsWith("ineligible:",StringComparison.Ordinal) || reason=="no-inventory" ? Withheld :
+        reason.StartsWith("week-skew:",StringComparison.Ordinal) || reason is "no-week-cli" or "no-week-web" ? Mismatch :
+        Malformed;
+
+    // Diagnostics only: stages, reasons and exception types. Never cookies, page content or the email.
+    static readonly object LogGate=new();
+    static void Log(string root,string key,string text)
+    {
+        try
+        {
+            lock(LogGate)
+            {
+                string dir=Path.Combine(root,"ResetBrowser");
+                Directory.CreateDirectory(dir);
+                string file=Path.Combine(dir,"reset-web.log");
+                if(File.Exists(file) && new FileInfo(file).Length>256*1024)File.Delete(file);
+                File.AppendAllText(file,
+                    $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {key[..Math.Min(8,key.Length)]} {text}\n");
+            }
+        }
+        catch(Exception){ }
     }
 
     static string Folder(string root,string key)
@@ -149,13 +179,26 @@ internal static class ResetWeb
             if(setup)note.Text=text;
             else result.TrySetResult((null,status));
         }
+        string stage="프로필 열기";
+        string? unusable=null;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        string Elapsed()=>(clock.ElapsedMilliseconds/1000.0).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+"s";
+        // Another copy of the usage response may still arrive, so wait briefly before giving up.
+        async Task Settle()
+        {
+            try {await Task.Delay(TimeSpan.FromSeconds(4),end.Token);}
+            catch(OperationCanceledException){return;}
+            if(result.TrySetResult((null,StatusFor(unusable??""))))Log(root,key,"[종료] 사용 불가 "+unusable+" "+Elapsed());
+        }
         try
         {
             var folder=Folder(root,key);
             if(!setup && !Directory.Exists(folder))return (null,Reconnect);
             if(setup){window.Show();window.UpdateLayout();}
             var hwnd=new WindowInteropHelper(window).EnsureHandle();
+            stage="브라우저 환경 만들기";
             var env=await CoreWebView2Environment.CreateAsync(null,folder).WaitAsync(end.Token);
+            stage="브라우저 창 만들기";
             var pending=env.CreateCoreWebView2ControllerAsync(hwnd);
             try {controller=await pending.WaitAsync(end.Token);}
             catch(OperationCanceledException)
@@ -207,6 +250,7 @@ internal static class ResetWeb
                     int status=e.Response.StatusCode;
                     if(status is 401 or 403){Problem("로그인을 확인하고 ‘사용량 다시 확인’을 누르세요.",Reconnect);return;}
                     if(status!=200)return;
+                    stage="사용량 응답 본문 읽기";
                     using var stream=await e.Response.GetContentAsync().WaitAsync(end.Token);
                     if(stream==null || closed || end.IsCancellationRequested)return;
                     const int max=512*1024;
@@ -216,14 +260,29 @@ internal static class ResetWeb
                     // WebView2 delivers a COM stream on its UI apartment.
                     while((count=stream.Read(chunk,0,chunk.Length))>0)
                     {
-                        if(buffer.Length+count>max)return;
+                        if(buffer.Length+count>max){Log(root,key,"[응답] 크기 초과 "+Elapsed());return;}
                         buffer.Write(chunk,0,count);
                     }
-                    var grants=Decode(buffer.ToArray(),limits);
-                    if(grants!=null && !end.IsCancellationRequested)result.TrySetResult((grants,null));
-                    else if(setup)note.Text="초기화권 목록을 확인하지 못했습니다. 계정과 주간 한도를 확인하세요.";
+                    var grants=Decode(buffer.ToArray(),limits,out string reason);
+                    stage="사용량 응답 해석 완료";
+                    if(end.IsCancellationRequested || result.Task.IsCompleted)return;
+                    if(grants!=null){result.TrySetResult((grants,null));return;}
+                    // Every load first receives a copy without the list. Only that alone is worth a line, at the end.
+                    if(reason!="no-inventory")Log(root,key,"[응답] 사용 불가 "+reason+" "+Elapsed());
+                    if(setup)note.Text="초기화권 목록을 확인하지 못했습니다. 계정과 주간 한도를 확인하세요.";
+                    else
+                    {
+                        // The page first receives a copy without the list. A later, more specific cause wins.
+                        bool first=unusable==null;
+                        if(first || reason!="no-inventory")unusable=reason;
+                        if(first)_=Settle();
+                    }
                 }
-                catch(Exception){ /* Navigation cancelled, browser closed or incomplete response. */ }
+                catch(Exception ex)
+                {
+                    // Cancellation after the result is known is ordinary cleanup, not a failure.
+                    if(!end.IsCancellationRequested)Log(root,key,"[응답 본문] "+ex.GetType().Name+" "+Elapsed());
+                }
             };
             browser.NavigationCompleted+=(_,e)=>{
                 if(!setup || closed || !e.IsSuccess)return;
@@ -233,12 +292,17 @@ internal static class ResetWeb
             retry.Click+=(_,_)=>browser.Navigate(Page);
             Resize();
             controller.IsVisible=setup;
+            stage="사용량 페이지 응답 대기";
             browser.Navigate(Page);
             return await result.Task.WaitAsync(end.Token);
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
-        catch(OperationCanceledException){return (null,closed ? null : Unavailable);}
-        catch(Exception){return (null,Unavailable);}
+        catch(OperationCanceledException)
+        {
+            if(!closed)Log(root,key,"[시간 초과] 단계="+stage+" 마지막 응답="+(unusable??"없음")+" "+Elapsed());
+            return (null,closed ? null : Unavailable);
+        }
+        catch(Exception ex){Log(root,key,"[예외] 단계="+stage+" "+ex.GetType().Name+" "+Elapsed());return (null,Unavailable);}
         finally
         {
             end.Cancel();

@@ -665,6 +665,41 @@ internal static class Program
         typed.Update(rows[0] with {Grants=[new(1,t.AddDays(1),Kind:"Fable")],DesktopReading=t},t);
         typed.Update(rows[1] with {Grants=null},t.AddMinutes(6));
         Assert(typed.Grants==null,"never show another login's Desktop card");
+        ResetGrant[] web=[new(2,t.AddDays(1),Kind:"전체")];
+        void Seen(){typed.WebStatus=null;typed.Update(rows[0] with {Grants=web.ToList(),WebReading=t},t);}
+        Seen();
+        typed.WebStatus=ResetWeb.Mismatch;
+        typed.Update(rows[0] with {Grants=null,Limits=rows[0].Limits.Select(x=>x with {Resets=x.Resets?.AddSeconds(1)}).ToList()},t.AddMinutes(6));
+        typed.Paint(t.AddMinutes(6),true);
+        Assert(typed.Grants is [{Count:2,Kind:"전체"}] && typed.WebReading==t && Labels(typed).Contains(ResetWeb.Mismatch) &&
+            Labels(typed).Any(x=>x.StartsWith("이전 값 ")),"an unusable web refresh keeps the last web reading, marked as earlier, with the reason");
+        Seen();
+        typed.WebStatus=ResetWeb.Unavailable;
+        typed.Update(rows[0] with {Grants=null,Limits=rows[0].Limits.Select(x=>x with {Used=0}).ToList()},t.AddMinutes(6));
+        Assert(typed.Grants==null && typed.WebReading==null,"a usage drop discards the earlier web reading");
+        Seen();
+        typed.WebStatus=ResetWeb.Unavailable;
+        typed.Update(rows[0] with {Grants=null,Limits=rows[0].Limits.Select(x=>x with {Resets=x.Resets?.AddDays(7)}).ToList()},t.AddMinutes(6));
+        Assert(typed.Grants==null,"a new period discards the earlier web reading");
+        Seen();
+        typed.WebStatus=ResetWeb.Reconnect;
+        typed.Update(rows[0] with {Grants=null},t.AddMinutes(6));
+        Assert(typed.Grants==null,"an expired web login discards the earlier web reading");
+        Seen();
+        typed.Update(rows[0] with {Grants=null},t.AddMinutes(6));
+        Assert(typed.Grants==null,"without a web attempt the earlier web reading is not kept");
+        Seen();
+        var lower=rows[0] with {Grants=null,Limits=rows[0].Limits.Select(x=>x with {Used=0}).ToList()};
+        Assert(typed.Preview(lower,t.AddMinutes(6)) && typed.Limits.All(x=>x.Used==0) && typed.Checked==t.AddMinutes(6) &&
+            typed.Grants is [{Count:2}],"limits appear before the reset lookup finishes and leave the reset reading alone");
+        typed.WebStatus=ResetWeb.Unavailable;
+        typed.Update(lower,t.AddMinutes(6));
+        Assert(typed.Grants==null,"an early limit display cannot hide a usage drop from the reset reading");
+        Assert(!typed.Preview(rows[1],t) && !typed.Preview(rows[0] with {Error="offline"},t) && !typed.Preview(rows[0] with {Limits=[]},t),
+            "another login, a failure or an empty answer is never shown early");
+        typed.WebStatus=ResetWeb.Withheld;
+        typed.Paint(t.AddMinutes(6),true);
+        Assert(Labels(typed).Contains(ResetWeb.Withheld) && !Labels(typed).Contains("0장"),"a withheld list is never shown as zero");
         row.Update(rows[0] with { Error="offline",Limits=[]},t.AddMinutes(5));
         Assert(row.Limits.Count==3 && row.Checked==t,"same identity failure retains timestamp");
         row.Update(rows[1] with { Error="offline",Limits=[],Grants=null},t.AddMinutes(10));

@@ -53,6 +53,7 @@ internal sealed class AccountRow : Border
     public List<ResetGrant>? Grants { get; private set; }
     internal Action? ConnectResets;
     internal string? WebStatus;
+    bool webStale;
     DateTimeOffset? desktopReading;
     internal DateTimeOffset? WebReading {get;private set;}
     readonly ContentControl resetReading=new() {HorizontalAlignment=HorizontalAlignment.Left,
@@ -126,18 +127,42 @@ internal sealed class AccountRow : Border
             IsMouseOver ? Ui.Brush("#F9FBFF") : Brushes.Transparent;
     }
 
+    // Show fresh limits while the slower reset lookup continues. Reset readings stay untouched,
+    // and the limits from before are kept so Update can still detect a usage drop or a new period.
+    List<WindowLimit>? baseline;
+    public bool Preview(Readout data, DateTimeOffset now)
+    {
+        if(Who==null || Who!=data.User || data.Error!=null || data.Limits.Count==0)return false;
+        baseline??=Limits;
+        Limits=data.Limits;
+        Checked=now;
+        Error=null;
+        NeedsLogin=false;
+        return true;
+    }
+
     public void Update(Readout data, DateTimeOffset now)
     {
+        var before=baseline??Limits;
+        baseline=null;
         // Never carry a reading from one login to the next.
         bool keep = Who != null && Who.Email != "" && Who == data.User && data.Error != null;
         bool previousScreen=Who!=null && Who==data.User && desktopReading!=null && data.Grants==null &&
-            (keep || (WebStatus==null && !Limits.Any(old=>data.Limits.Any(fresh=>old.Key==fresh.Key &&
+            (keep || (WebStatus==null && !before.Any(old=>data.Limits.Any(fresh=>old.Key==fresh.Key &&
                 old.Name==fresh.Name && (old.Resets!=fresh.Resets || fresh.Used<old.Used)))));
+        // A web reading survives a transient or unusable refresh, but never a new period,
+        // a usage drop (a reset may have been spent) or an expired web login.
+        bool previousWeb=Who!=null && Who==data.User && WebReading!=null && Grants!=null && data.Grants==null &&
+            data.Error==null && WebStatus!=null && WebStatus!=ResetWeb.Reconnect &&
+            !before.Any(old=>data.Limits.Any(fresh=>old.Key==fresh.Key && old.Name==fresh.Name &&
+                (fresh.Used<old.Used || (old.Resets==null)!=(fresh.Resets==null) ||
+                 (old.Resets is {} a && fresh.Resets is {} b && (a-b).Duration()>TimeSpan.FromMinutes(2)))));
         if(Who!=data.User && data.User==null)WebStatus=null;
         Who = data.User;
         Error = data.Error;
         NeedsLogin = data.LoginNeeded;
-        if(!previousScreen && (!keep || data.Grants!=null))
+        webStale=previousWeb;
+        if(!previousWeb && !previousScreen && (!keep || data.Grants!=null))
         {
             Grants=data.Grants;
             desktopReading=data.DesktopReading;
@@ -153,12 +178,19 @@ internal sealed class AccountRow : Border
     void PaintResets(DateTimeOffset now,bool remaining,bool stale)
     {
         var inventory=Grants;
+        stale|=webStale;
         var panel=new StackPanel {Width=129,Margin=new Thickness(0,7,0,7)};
         string tip;
         if(inventory==null)
         {
             panel.Children.Add(Ui.Text(Who==null ? "—" : Busy ? "조회 중…" : WebStatus??"정보 없음",13,Sub));
-            tip=Who==null ? "로그인 후 확인할 수 있습니다." : "계정별로 한 번 인증하면 이후에는 자동 조회합니다. 일반 Chrome과 분리된 전용 창을 사용합니다.\nDesktop의 설정 → 사용량을 열어 놓고 새로고침해도 됩니다.";
+            tip=Who==null ? "로그인 후 확인할 수 있습니다." : (WebStatus switch {
+                ResetWeb.Withheld=>"Claude 웹이 이번 응답에서 초기화권 목록을 제공하지 않았습니다. 보유 수량 0장을 뜻하지 않습니다.\n",
+                ResetWeb.Mismatch=>"웹과 CLI의 주간 초기화 시각이 달라 값을 사용하지 않았습니다. 잠시 후 다시 조회하세요.\n",
+                ResetWeb.Malformed=>"웹 응답 형식을 해석하지 못했습니다.\n",
+                ResetWeb.Unavailable=>"웹 조회가 시간 안에 끝나지 않았거나 실패했습니다.\n",
+                ResetWeb.Reconnect=>"전용 웹 로그인이 만료되었습니다. 계정 선택에서 다시 연결하세요.\n",
+                _=>""})+"계정별로 한 번 인증하면 이후에는 자동 조회합니다. 일반 Chrome과 분리된 전용 창을 사용합니다.\nDesktop의 설정 → 사용량을 열어 놓고 새로고침해도 됩니다.";
             if(!Busy && Error==null && ResetWeb.Key(Profile,Who)!=null && ConnectResets!=null)
             {
                 var connect=new Button {Content="계정 선택",FontSize=12,
@@ -202,8 +234,11 @@ internal sealed class AccountRow : Border
             }
             if(WebReading is {} web)
             {
-                panel.Children.Add(Ui.Text((stale ? "이전 값 " : "웹 확인 ")+web.LocalDateTime.ToString("HH:mm:ss"),11,Sub));
-                tip+="\nClaude 웹 확인  "+web.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");
+                string seen=web.LocalDateTime.ToString(web.LocalDateTime.Date==now.LocalDateTime.Date ? "HH:mm:ss" : "M/d HH:mm");
+                panel.Children.Add(Ui.Text((stale ? "이전 값 " : "웹 확인 ")+seen,11,Sub));
+                if(webStale && WebStatus!=null)panel.Children.Add(Ui.Text(WebStatus,11,"#A14916"));
+                tip+="\nClaude 웹 확인  "+web.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss")+
+                    (webStale ? "\n이번 조회 결과: "+WebStatus+" · 위 값은 마지막으로 확인된 값입니다." : "");
             }
             else if(desktopReading is {} observed)
             {

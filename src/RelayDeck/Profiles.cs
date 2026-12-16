@@ -209,14 +209,32 @@ internal static class UsageLimits
 
     // A separate snapshot must correspond to the same usage period as the
     // signed-in CLI. It cannot replace the ordinary limit or login information.
-    internal static List<ResetGrant>? ReadInventory(JsonElement snapshot,IEnumerable<WindowLimit> current)
+    internal static List<ResetGrant>? ReadInventory(JsonElement snapshot,IEnumerable<WindowLimit> current)=>
+        ReadInventory(snapshot,current,out _);
+
+    // The reason is for diagnostics and for telling "withheld" apart from "failed". It holds no account data.
+    internal static List<ResetGrant>? ReadInventory(JsonElement snapshot,IEnumerable<WindowLimit> current,out string reason)
     {
         var inventory=snapshot.Field("cedar_ember");
-        if(inventory.Field("eligible").ValueKind!=JsonValueKind.True ||
-            current.FirstOrDefault(l=>l.Key=="week")?.Resets is not {} expected ||
-            ReadLimits(snapshot).FirstOrDefault(l=>l.Key=="week")?.Resets is not {} actual ||
-            expected.ToUnixTimeSeconds()!=actual.ToUnixTimeSeconds())return null;
-        return ReadGrants(inventory);
+        if(inventory.ValueKind!=JsonValueKind.Object){reason="no-inventory";return null;}
+        if(inventory.Field("eligible").ValueKind!=JsonValueKind.True)
+        {
+            string why=new(inventory.Str("ineligible_reason").Where(c=>char.IsAsciiLetterOrDigit(c) || c=='_').Take(32).ToArray());
+            reason="ineligible:"+(why=="" ? "unspecified" : why);
+            return null;
+        }
+        if(current.FirstOrDefault(l=>l.Key=="week")?.Resets is not {} expected){reason="no-week-cli";return null;}
+        if(ReadLimits(snapshot).FirstOrDefault(l=>l.Key=="week")?.Resets is not {} actual){reason="no-week-web";return null;}
+        // The same period is reported with sub-second differences (measured up to 0.5 s) by the two
+        // endpoints. A different period is days away, so one minute cannot confuse them.
+        if((actual-expected).Duration()>TimeSpan.FromMinutes(1))
+        {
+            reason="week-skew:"+(actual-expected).TotalSeconds.ToString("0.###",CultureInfo.InvariantCulture);
+            return null;
+        }
+        var grants=ReadGrants(inventory);
+        reason=grants==null ? "grants-format" : "ok";
+        return grants;
     }
 
     public static List<WindowLimit> Parse(string response)=>Parse(response,out _);

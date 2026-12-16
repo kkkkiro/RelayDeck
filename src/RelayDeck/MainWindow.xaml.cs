@@ -271,6 +271,12 @@ public partial class MainWindow : Window
             {
                 var result=await cli.Fetch(r.Profile,closed.Token);
                 r.WebStatus=null;
+                // Limits come from the CLI alone. Do not make them wait for the reset lookup.
+                if(result.Grants==null && accounts.Contains(r) && r.Preview(result,Now))
+                {
+                    r.Paint(Now,settings.ShowRemainingTime);
+                    UpdateLabels(Now);
+                }
                 if((testRoot==null || TestResetPage!=null) && result.Grants==null && result.Error==null && result.User is {} user &&
                    ResetWeb.Key(r.Profile,user) is {} key && settings.ResetWebProfiles.Contains(key))
                 {

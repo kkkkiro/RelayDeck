@@ -60,6 +60,24 @@ internal static class ResetWebChecks
             ResetWeb.Decode(Encoding.UTF8.GetBytes(Body("""{"eligible":true,"grants":[]}""")),
                 [new("week","",34,Period.AddDays(1))])==null,
             "missing, restricted, malformed or mismatched web results stay unknown");
+        string Why(string gr,List<WindowLimit>? limits=null)
+        {
+            ResetWeb.Decode(Encoding.UTF8.GetBytes(Body(gr)),limits??Windows,out string reason);
+            return reason;
+        }
+        const string empty="""{"eligible":true,"grants":[]}""";
+        ResetWeb.Decode("not json"u8.ToArray(),Windows,out string broken);
+        check(Why(empty)=="ok" && Why("""{"eligible":false,"ineligible_reason":"surface","grants":[]}""")=="ineligible:surface" &&
+            Why("""{"eligible":false,"ineligible_reason":"<b>x y</b>"}""")=="ineligible:bxyb" && Why("null")=="no-inventory" &&
+            Why(empty,[])=="no-week-cli" && Why(empty,[new("week","",34,Period.AddMinutes(-5))])=="week-skew:300" &&
+            Why(empty,[new("week","",34,Period.AddMilliseconds(-478))])=="ok" && Why(empty,[new("week","",34,Period.AddMilliseconds(388))])=="ok" &&
+            Why("""{"eligible":true}""")=="grants-format" && broken=="json",
+            "each unusable web response names its cause without echoing page text");
+        check(ResetWeb.StatusFor("ineligible:surface")==ResetWeb.Withheld && ResetWeb.StatusFor("no-inventory")==ResetWeb.Withheld &&
+            ResetWeb.StatusFor("week-skew:3")==ResetWeb.Mismatch && ResetWeb.StatusFor("no-week-web")==ResetWeb.Mismatch &&
+            ResetWeb.StatusFor("grants-format")==ResetWeb.Malformed && ResetWeb.StatusFor("json")==ResetWeb.Malformed &&
+            new[]{ResetWeb.Withheld,ResetWeb.Mismatch,ResetWeb.Malformed}.All(x=>ResetWeb.IsLinked(true,x)),
+            "withheld, mismatched and malformed are distinct from a failed request and keep the link");
     }
 
     internal static int Batch(Application app,Preferences settings,string root,string report)
@@ -188,10 +206,37 @@ internal static class ResetWebChecks
                 $"browser {n} received its own response, count, type and expiry (calls={calls}, status={read.Status})");
             await ResetWeb.Forget(root,key);
         }
+        async Task Refused()
+        {
+            var who=Person with {Organization=Guid.NewGuid().ToString(),Email="refused@example.invalid"};
+            var key=ResetWeb.Key(new("example",root),who)!;
+            Directory.CreateDirectory(Path.Combine(root,"ResetBrowser",key));
+            void Local(CoreWebView2 web)
+            {
+                web.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
+                web.WebResourceRequested+=(_,e)=>{
+                    bool page=e.Request.Uri==ResetWeb.Page;
+                    bool usage=e.Request.Uri==Url(who) && e.Request.Method=="GET";
+                    var body=page ? "<!doctype html><script>fetch('"+Url(who)+"').then(r=>r.json())</script>" :
+                        usage ? Body("""{"eligible":false,"ineligible_reason":"surface"}""") : "";
+                    e.Response=web.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(body)),
+                        page||usage ? 200 : 404,"Test","Content-Type: "+(page ? "text/html" : "application/json")+
+                        "\r\nContent-Length: "+Encoding.UTF8.GetByteCount(body)+"\r\nCache-Control: no-store\r\n");
+                };
+            }
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            var read=await ResetWeb.Read(root,key,who,Windows,CancellationToken.None,configure:Local);
+            string log=Path.Combine(root,"ResetBrowser","reset-web.log");
+            string text=File.Exists(log) ? File.ReadAllText(log) : "";
+            check(read.Grants==null && read.Status==ResetWeb.Withheld && clock.Elapsed<TimeSpan.FromSeconds(15) &&
+                text.Contains(key[..8]+" [응답] 사용 불가 ineligible:surface") && text.Contains(key[..8]+" [종료] 사용 불가 ineligible:surface") && !text.Contains("example.invalid"),
+                $"a withheld list ends early as its own status and is logged without the email (status={read.Status}, {clock.Elapsed.TotalSeconds:0.0}s)");
+            await ResetWeb.Forget(root,key);
+        }
         app.Startup+=async (_,_)=>{
             try
             {
-                await Task.WhenAll(Read(1),Read(2),Read(3));
+                await Task.WhenAll(Read(1),Read(2),Read(3),Refused());
                 check(app.Windows.Count==0,"no browser window left open");
                 app.Shutdown(0);
             }
