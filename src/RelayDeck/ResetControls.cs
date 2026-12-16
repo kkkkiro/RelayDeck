@@ -25,20 +25,31 @@ public partial class MainWindow
         var eligible=WebCandidates();
         int linked=eligible.Count(WebLinked);
         ConnectAllResets.Visibility=eligible.Length>0 ? Visibility.Visible : Visibility.Collapsed;
-        ConnectAllResets.Content=$"초기화권 연결  {linked}/{eligible.Length}";
-        ConnectAllResets.ToolTip=linked==eligible.Length ? "연결된 계정의 한도와 초기화권을 다시 조회합니다." :
-            "미연결 개인 계정을 차례로 인증합니다. 연결 창을 닫으면 중지되며 앞서 완료한 연결은 유지됩니다.";
+        ConnectAllResets.Content=$"계정 선택  ·  웹 {linked}/{eligible.Length}";
+        ConnectAllResets.ToolTip="등록된 계정 중 조회할 계정을 선택합니다. 숫자는 전용 웹 연결 수입니다.";
         ConnectAllResets.IsEnabled=!processing && !connectingResets && cli!=null &&
             !eligible.Any(r=>r.SigningIn || r.Launching);
     }
 
-    async void ConnectAllResetsClick(object sender,RoutedEventArgs e)
+    async void ConnectAllResetsClick(object sender,RoutedEventArgs e)=>await ChooseResetAccounts();
+
+    async Task ChooseResetAccounts(AccountRow? initial=null)
     {
         if(connectingResets || active!=0 || updating || cli==null)return;
-        var pending=WebCandidates().Where(r=>!WebLinked(r)).Select(r=>(Row:r,User:r.Who)).ToArray();
         connectingResets=true;
         try
         {
+            var eligible=WebCandidates();
+            if(eligible.Length==0 || (initial!=null && !eligible.Contains(initial)))return;
+            var choice=Dialog.PickResets(this,eligible,WebLinked,initial);
+            if(choice.Selected.Length==0 || closed.IsCancellationRequested)return;
+            var selected=choice.Selected.Where(accounts.Contains).ToArray();
+            if(!choice.Connect)
+            {
+                await Task.WhenAll(selected.Select(Fetch));
+                return;
+            }
+            var pending=selected.Where(r=>!WebLinked(r)).Select(r=>(Row:r,User:r.Who)).ToArray();
             for(int i=0;i<pending.Length;i++)
             {
                 var (row,expected)=pending[i];
@@ -51,7 +62,7 @@ public partial class MainWindow
                 if(!await ManageResets(row,false,progress:$"{i+1} / {pending.Length}"))return;
             }
             // Confirm that all profiles still work after their setup windows close.
-            if(!closed.IsCancellationRequested)await RefreshAll();
+            if(!closed.IsCancellationRequested)await Task.WhenAll(selected.Select(Fetch));
         }
         catch(Exception) when(closed.IsCancellationRequested){ }
         finally {connectingResets=false;if(!closed.IsCancellationRequested)Repaint();}

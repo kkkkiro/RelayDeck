@@ -64,7 +64,7 @@ public partial class MainWindow : Window
             var now=Now;
             foreach(var r in accounts) r.Paint(now,settings.ShowRemainingTime);
             UpdateLabels(now);
-            if(settings.Interval==0 || updating || active!=0 || cli==null) return;
+            if(settings.Interval==0 || updating || active!=0 || cli==null || connectingResets) return;
             bool expired=accounts.Any(r=>r.Limits.Any(v=>v.Expired(now)));
             if(now>=nextRefresh || (expired && lastAttempt is {} t && now-t>TimeSpan.FromMinutes(1))) await RefreshAll();
         };
@@ -91,7 +91,7 @@ public partial class MainWindow : Window
             else await OpenDesktop(r);
         };
         r.More.Click+=(_,_)=>AccountMenu(r).IsOpen=true;
-        r.ConnectResets=async ()=>await ManageResets(r,false);
+        r.ConnectResets=async ()=>await ChooseResetAccounts(r);
         r.Paint(Now,settings.ShowRemainingTime);
         accounts.Add(r);
         Rows.Children.Add(r);

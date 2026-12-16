@@ -99,9 +99,32 @@ internal static class ResetWebChecks
                     while(!window.ConnectAllResets.IsEnabled || rows.Any(r=>r.Who==null || r.Busy))
                         await Task.Delay(100,timeout.Token);
                 }
-                void Start()=>window.ConnectAllResets.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                void Start(bool lookupOnly=false,bool onlyB=false)
+                {
+                    window.Dispatcher.BeginInvoke(new Action(()=>{
+                        var dlg=app.Windows.OfType<Dialog>().Single();
+                        try
+                        {
+                            var items=dlg.ResetChoices;
+                            if(items.Count!=3 || !items.Select(c=>c.User.Email).SequenceEqual(rows.Select(r=>r.Who!.Email)))
+                                throw new Exception("account picker identity mismatch");
+                            if(onlyB)foreach(var entry in items)entry.Box.IsChecked=entry.User.Email=="B@example.org";
+                            var b=lookupOnly?dlg.ReadSelected:dlg.LinkSelected;
+                            if(!b.IsEnabled)throw new Exception("expected action disabled");
+                            b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        }
+                        catch{dlg.DialogResult=false;throw;}
+                    }),System.Windows.Threading.DispatcherPriority.Loaded);
+                    window.ConnectAllResets.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                }
                 await Ready();
                 if(!window.ConnectAllResets.Content.ToString()!.EndsWith("0/3"))throw new Exception("expected 0/3");
+                var checkedBefore=rows.Select(r=>r.Checked).ToArray();
+                Start(true,true);
+                await Ready();
+                if(rows[0].Checked!=checkedBefore[0] || rows[2].Checked!=checkedBefore[2] ||
+                   rows[1].Checked==checkedBefore[1] || setupOrder.Count>0 || requests.Count>0)
+                    throw new Exception("selected query must only check B and never open a sign-in");
                 Start();
                 await Ready();
                 if(!setupOrder.SequenceEqual(["A","B","C"]) || !window.ConnectAllResets.Content.ToString()!.EndsWith("3/3") ||
@@ -112,7 +135,7 @@ internal static class ResetWebChecks
                         string.Join(",",setupOrder)+" "+window.ConnectAllResets.Content+" "+
                         string.Join(",",rows.Select(r=>r.WebReading==null ? r.WebStatus : r.Grants?.Single().Count.ToString())));
                 failB=true;
-                Start();
+                Start(true);
                 await Ready();
                 if(rows[1].Grants!=null || rows[1].WebStatus!=ResetWeb.Reconnect || rows[1].WebReading!=null ||
                     !rows.Select(r=>r.Grants?.Single().Count).SequenceEqual(new int?[]{3,null,23}) ||

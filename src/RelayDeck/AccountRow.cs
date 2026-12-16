@@ -161,10 +161,10 @@ internal sealed class AccountRow : Border
             tip=Who==null ? "로그인 후 확인할 수 있습니다." : "계정별로 한 번 인증하면 이후에는 자동 조회합니다. 일반 Chrome과 분리된 전용 창을 사용합니다.\nDesktop의 설정 → 사용량을 열어 놓고 새로고침해도 됩니다.";
             if(!Busy && Error==null && ResetWeb.Key(Profile,Who)!=null && ConnectResets!=null)
             {
-                var connect=new Button {Content=WebStatus==null ? "자동 조회 연결" : "다시 연결",FontSize=12,
+                var connect=new Button {Content="계정 선택",FontSize=12,
                     Foreground=Ui.Brush("#244FCE"),Background=Ui.Brush("#EEF3FF"),BorderThickness=new Thickness(0),
                     Padding=new Thickness(8,4,8,4),Margin=new Thickness(0,5,0,0),HorizontalAlignment=HorizontalAlignment.Left};
-                AutomationProperties.SetName(connect,Profile.Label+" 초기화권 자동 조회 연결");
+                AutomationProperties.SetName(connect,Profile.Label+" 초기화권 계정 선택");
                 connect.Click+=(_,_)=>ConnectResets?.Invoke();
                 panel.Children.Add(connect);
             }
