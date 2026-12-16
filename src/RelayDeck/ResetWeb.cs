@@ -95,18 +95,17 @@ internal static class ResetWeb
         var header=new StackPanel {VerticalAlignment=VerticalAlignment.Top,Background=Ui.Brush("#EFF4FF")};
         var line=new DockPanel {Margin=new Thickness(16,12,16,7)};
         header.Children.Add(line);
-        Button ActionButton(string text,bool primary=false)
+        Button ActionButton(string text)
         {
             var b=new Button{Content=text,FontSize=13,Height=34,Padding=new Thickness(11,2,11,2),
-                Foreground=primary ? Brushes.White : Ui.Brush("#214390"),
-                Background=primary ? Ui.Brush("#294FCE") : Brushes.White,
-                BorderBrush=primary ? Ui.Brush("#294FCE") : Ui.Brush("#C9D7ED"),Margin=new Thickness(8,0,0,0)};
+                Foreground=Ui.Brush("#214390"),
+                Background=Brushes.White,
+                BorderBrush=Ui.Brush("#C9D7ED"),Margin=new Thickness(8,0,0,0)};
             DockPanel.SetDock(b,Dock.Right);
             line.Children.Add(b);
             return b;
         }
         var retry=ActionButton("다시 확인");
-        var gmail=ActionButton("Chrome에서 Gmail 선택",true);
         var copy=ActionButton("주소 복사");
         if(progress!=null)
         {
@@ -117,7 +116,7 @@ internal static class ResetWeb
         var email=Ui.Text(who.Email,14,"#18243C",true);
         email.ToolTip=who.Email;
         line.Children.Add(email);
-        var note=Ui.Text("① 아래에 위 주소를 입력하고 ‘이메일로 계속하기’를 누르세요.\n② ‘Chrome에서 Gmail 선택’에서 같은 계정으로 Claude 메일을 열고, 인증 코드가 나오면 이 창에 입력하세요.",13);
+        var note=Ui.Text("위 계정으로 Claude에 로그인하세요. 이 전용 창은 일반 Chrome과 로그인을 공유하지 않습니다.\n연결이 끝나면 이 계정의 초기화권을 백그라운드에서 확인합니다.",13);
         note.Margin=new Thickness(16,0,16,12);
         note.TextWrapping=TextWrapping.Wrap;
         note.TextTrimming=TextTrimming.None;
@@ -125,11 +124,6 @@ internal static class ResetWeb
         copy.Click+=(_,_)=>{
             try {Clipboard.SetText(who.Email);copy.Content="복사 완료";}
             catch(Exception){note.Text="주소를 복사할 수 없습니다. 위 이메일 주소를 직접 입력하세요.";}
-        };
-        gmail.ToolTip="일반 Chrome에서 인증 메일을 받을 계정을 고릅니다. RelayDeck은 메일이나 인증 코드를 읽지 않습니다.";
-        gmail.Click+=(_,_)=>{
-            try {LoginBrowser.ChooseGmail();}
-            catch(Exception){note.Text="일반 Chrome을 열지 못했습니다. 평소 쓰는 Chrome의 Gmail에서 인증 메일을 확인하세요.";}
         };
         var client=new Grid();
         client.Children.Add(header);

@@ -17,18 +17,6 @@ internal static class ResetWebChecks
     {
         var profile=new Profile("A",Path.GetFullPath("artifacts/Checks/A"));
         string path=ResetWeb.Key(profile,Person)!;
-        var chrome=new LoginBrowser("chrome.exe",false,LoginMode.Regular);
-        var chooser=chrome.GmailOptions();
-        check(!chooser.UseShellExecute && chooser.ArgumentList.SequenceEqual(new[]{
-            "https://accounts.google.com/AccountChooser?service=mail&continue=https%3A%2F%2Fmail.google.com%2Fmail%2F"}) &&
-            !chooser.Environment.ContainsKey("CLAUDE_CONFIG_DIR") && !chooser.Environment.ContainsKey(BrowserLogin.Channel),
-            "open a fixed Google chooser in ordinary Chrome, without account identifiers or a temporary browser profile");
-        bool Rejected(LoginBrowser value)
-        {
-            try {value.GmailOptions();return false;} catch(InvalidOperationException){return true;}
-        }
-        check(Rejected(chrome with {Edge=true}) && Rejected(chrome with {Mode=LoginMode.Private}),
-            "no silent substitution of other browser or incognito for the user's Chrome sessions");
         check(!ResetWeb.IsLinked(false,null) && ResetWeb.IsLinked(true,null) &&
             !ResetWeb.IsLinked(true,ResetWeb.Reconnect) && ResetWeb.IsLinked(true,ResetWeb.Unavailable),
             "only new or expired logins need user action, a transient error keeps the link");
