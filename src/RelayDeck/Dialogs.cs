@@ -198,9 +198,10 @@ internal sealed partial class Dialog : Window
         var d = new Dialog(owner,"대시보드 설정","적용");
         d.body.Children.Add(Caption("한도 초기화 표시"));
         var modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
+        string group="ResetDisplay";
         RadioButton Option(string title,string sample,bool selected)
         {
-            var choice=new RadioButton { Content=title, GroupName="ResetDisplay", IsChecked=selected,
+            var choice=new RadioButton { Content=title, GroupName=group, IsChecked=selected,
                 VerticalContentAlignment=VerticalAlignment.Center, Padding=new Thickness(5,0,0,0) };
             var cell=new StackPanel();
             cell.Children.Add(choice);
@@ -214,6 +215,12 @@ internal sealed partial class Dialog : Window
         Option("날짜와 시각","12/18 (금) 17:25 초기화",!current.ShowRemainingTime);
         d.body.Children.Add(modes);
         d.body.Children.Add(Info("초기화권은 종류별로 수량과 가장 가까운 만료를 같은 방식으로 표시합니다."));
+        d.body.Children.Add(Caption("한도 숫자 표시"));
+        modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Columns=2};
+        group="LimitNumber";
+        Option("남은 비율","78% · 많을수록 여유",!current.ShowUsed);
+        var used=Option("사용한 비율","22% · Claude 화면과 같은 방향",current.ShowUsed);
+        d.body.Children.Add(modes);
         d.body.Children.Add(Caption("자동 새로고침"));
         var selector = new ComboBox {Height=35, Padding=new Thickness(9,6,9,6)};
         int[] options = [0,5,10,15,30];
@@ -297,6 +304,7 @@ internal sealed partial class Dialog : Window
             {d.problem.Text="설치된 claude.exe 파일의 전체 경로를 확인하세요.";return;}
             current.Interval=options[selector.SelectedIndex];
             current.ShowRemainingTime=remaining.IsChecked==true;
+            current.ShowUsed=used.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;
             current.PreferSoonestReset=byReset.IsChecked==true;
             if(current.TerminalMode && current.AutoSwitch)

@@ -354,6 +354,12 @@ internal static class Program
         Assert(!again.ShowRemainingTime,"calendar mode survives restart");
         var legacy=System.Text.Json.JsonSerializer.Deserialize<Preferences>("{}")!;
         Assert(legacy.ShowRemainingTime,"countdown defaults on for older settings");
+        Assert(!legacy.ShowUsed && !again.ShowUsed,"older settings keep showing what is left");
+        pref.ShowUsed=true;
+        pref.Save(root);
+        Assert(Preferences.Load(root).ShowUsed,"the used display survives restart");
+        pref.ShowUsed=false;
+        pref.Save(root);
         Assert(!legacy.PreferSoonestReset,"existing settings keep remaining percentage priority");
         var local=new DateTimeOffset(2026,12,14,23,45,0,TimeSpan.FromHours(9));
         var deadline=new WindowLimit("model","Fable",35,local.AddDays(4).AddHours(3).ToUniversalTime());
@@ -665,6 +671,14 @@ internal static class Program
         typed.Update(rows[0] with {Grants=[new(1,t.AddDays(1),Kind:"Fable")],DesktopReading=t},t);
         typed.Update(rows[1] with {Grants=null},t.AddMinutes(6));
         Assert(typed.Grants==null,"never show another login's Desktop card");
+        var gauge=new AccountRow(new("gauge",@"C:\gauge"),0);
+        gauge.Update(new(rows[0].User,[new("week","",22,t.AddDays(2)),new("model","Fable",99.5,t.AddDays(2))]),t);
+        gauge.Paint(t,true);
+        Assert(Labels(gauge).Contains("78%") && Labels(gauge).Contains("<1%") && !Labels(gauge).Contains("22%"),
+            "limits show what is left by default");
+        gauge.Paint(t,true,true);
+        Assert(Labels(gauge).Contains("22%") && Labels(gauge).Contains(">99%") && !Labels(gauge).Contains("78%"),
+            "the used display shows the same limits as consumed, matching Claude's own screen");
         ResetGrant[] web=[new(2,t.AddDays(1),Kind:"전체")];
         void Seen(){typed.WebStatus=null;typed.Update(rows[0] with {Grants=web.ToList(),WebReading=t},t);}
         Seen();

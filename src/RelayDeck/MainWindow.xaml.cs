@@ -62,7 +62,7 @@ public partial class MainWindow : Window
         Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
         clock.Tick+=async (_,_)=>{
             var now=Now;
-            foreach(var r in accounts) r.Paint(now,settings.ShowRemainingTime);
+            foreach(var r in accounts) r.Paint(now,settings.ShowRemainingTime,settings.ShowUsed);
             UpdateLabels(now);
             if(settings.Interval==0 || updating || active!=0 || cli==null || connectingResets) return;
             bool expired=accounts.Any(r=>r.Limits.Any(v=>v.Expired(now)));
@@ -92,7 +92,7 @@ public partial class MainWindow : Window
         };
         r.More.Click+=(_,_)=>AccountMenu(r).IsOpen=true;
         r.ConnectResets=async ()=>await ChooseResetAccounts(r);
-        r.Paint(Now,settings.ShowRemainingTime);
+        r.Paint(Now,settings.ShowRemainingTime,settings.ShowUsed);
         accounts.Add(r);
         Rows.Children.Add(r);
     }
@@ -189,7 +189,7 @@ public partial class MainWindow : Window
         foreach(var r in accounts)
         {
             r.Duplicate=r.Who is {Email.Length:>0} id && accounts.Any(a=>a!=r && a.Who==id);
-            r.Paint(now,settings.ShowRemainingTime);
+            r.Paint(now,settings.ShowRemainingTime,settings.ShowUsed);
         }
         UpdateLabels(now);
     }
@@ -197,6 +197,7 @@ public partial class MainWindow : Window
     {
         UpdateRelay();
         CountLabel.Text=accounts.Count.ToString();
+        Heading.Text=settings.ShowUsed ? "계정별 사용량" : "계정별 잔여 한도";
         Empty.Visibility=accounts.Count==0 ? Visibility.Visible : Visibility.Collapsed;
         LastUpdate.Text=updating||active>0 ? "계정 확인 중…" :
             last is { } t ? "최근 조회  " + t.LocalDateTime.ToString("HH:mm:ss") : "";
@@ -262,7 +263,7 @@ public partial class MainWindow : Window
         if(cli==null || r.Busy || r.SigningIn || !accounts.Contains(r)) return;
         active++;
         r.Busy=true;
-        r.Paint(Now,settings.ShowRemainingTime);
+        r.Paint(Now,settings.ShowRemainingTime,settings.ShowUsed);
         UpdateLabels(Now);
         try
         {
@@ -274,7 +275,7 @@ public partial class MainWindow : Window
                 // Limits come from the CLI alone. Do not make them wait for the reset lookup.
                 if(result.Grants==null && accounts.Contains(r) && r.Preview(result,Now))
                 {
-                    r.Paint(Now,settings.ShowRemainingTime);
+                    r.Paint(Now,settings.ShowRemainingTime,settings.ShowUsed);
                     UpdateLabels(Now);
                 }
                 if((testRoot==null || TestResetPage!=null) && result.Grants==null && result.Error==null && result.User is {} user &&
@@ -408,7 +409,7 @@ public partial class MainWindow : Window
         UpdateActivity();
         cli=new Claude("claude.exe");
         last=t;
-        for(int i=0;i<readouts.Length;i++) {accounts[i].Update(readouts[i],t);accounts[i].Paint(t,settings.ShowRemainingTime);}
+        for(int i=0;i<readouts.Length;i++) {accounts[i].Update(readouts[i],t);accounts[i].Paint(t,settings.ShowRemainingTime,settings.ShowUsed);}
         UpdateLabels(t);
         Notice.Visibility=Visibility.Collapsed;
         CliLabel.Text="Claude Code 2.1.310";

@@ -10,6 +10,7 @@ internal sealed class Preferences
     public string Executable { get; set; } = "";
     public int Interval { get; set; } = 5;
     public bool ShowRemainingTime { get; set; } = true;
+    public bool ShowUsed { get; set; }
     public bool TerminalMode { get; set; }
     public bool? DesktopShare { get; set; }
     public bool AutoSwitch { get; set; }
@@ -86,8 +87,10 @@ internal sealed record WindowLimit(string Key, string Name, double Used, DateTim
 {
     public double Left => Math.Clamp(100 - Used, 0, 100);
     public bool Expired(DateTimeOffset now) => Resets is { } at && at <= now;
-    public string Percent => Left is > 0 and < 1 ? "<1%" : Left is > 99 and < 100 ? ">99%" :
-        Left.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+    static string Text(double value) => value is > 0 and < 1 ? "<1%" : value is > 99 and < 100 ? ">99%" :
+        value.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+    public string Percent => Text(Left);
+    public string UsedPercent => Text(100 - Left);
     public string TimeLeft(DateTimeOffset now, bool remaining = false) =>
         Resets is {} at ? LimitTime.Duration(at,now,remaining) : "";
     public string ResetText(DateTimeOffset now, bool showRemaining)

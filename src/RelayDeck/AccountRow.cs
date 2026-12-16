@@ -252,7 +252,7 @@ internal sealed class AccountRow : Border
         AutomationProperties.SetName(resetReading,Profile.Label+" "+tip);
     }
 
-    public void Paint(DateTimeOffset now, bool showRemaining)
+    public void Paint(DateTimeOffset now, bool showRemaining, bool showUsed=false)
     {
         Highlight();
         identity.Children.Clear();
@@ -317,7 +317,7 @@ internal sealed class AccountRow : Border
                 none.ToolTip = Limits.Count == 0 ? Error ?? "한도 데이터 대기 중" : "Claude Code가 이번 조회에 이 한도를 제공하지 않았습니다.";
                 g.Children.Add(none);
             }
-            foreach (var limit in list) g.Children.Add(MakeGauge(limit, now, stale, showRemaining));
+            foreach (var limit in list) g.Children.Add(MakeGauge(limit, now, stale, showRemaining, showUsed));
         }
         bool login = NeedsLogin;
         Run.Background = Ui.Brush(login ? "#294FCE" : "#EAF0FE");
@@ -341,14 +341,15 @@ internal sealed class AccountRow : Border
         AutomationProperties.SetName(More, Profile.Label + " 계정 메뉴");
     }
 
-    static FrameworkElement MakeGauge(WindowLimit v, DateTimeOffset now, bool stale, bool showRemaining)
+    static FrameworkElement MakeGauge(WindowLimit v, DateTimeOffset now, bool stale, bool showRemaining, bool showUsed)
     {
         var box = new StackPanel { Margin = new Thickness(0,4,0,4) };
         bool expired = v.Expired(now);
         bool model = v.Key == "model";
         string ink = stale || expired ? "#6D778B" : v.Left <= 10 ? "#B43244" : v.Left <= 25 ? "#AD540E" : "#087460";
         string bar = stale ? "#9BA7BD" : v.Left <= 10 ? "#D84554" : v.Left <= 25 ? "#E88C32" : "#12A088";
-        string left = expired ? "—" : v.Percent;
+        // Colours always follow what is left, so a nearly spent limit is red in either display.
+        string left = expired ? "—" : showUsed ? v.UsedPercent : v.Percent;
         string reset = v.ResetText(now,showRemaining);
         string after = v.TimeLeft(now);
         var line = new DockPanel();
@@ -364,11 +365,11 @@ internal sealed class AccountRow : Border
             line.Children.Add(hint);
         }
         box.Children.Add(line);
-        box.Children.Add(new Strip(expired ? 0 : v.Left,bar){ Height=9, Margin=new Thickness(0,6,0,7) });
+        box.Children.Add(new Strip(expired ? 0 : showUsed ? 100-v.Left : v.Left,bar){ Height=9, Margin=new Thickness(0,6,0,7) });
         var resetLabel=Ui.Text(reset,showRemaining ? 13 : 12,Sub);
         resetLabel.TextWrapping=TextWrapping.Wrap;
         box.Children.Add(resetLabel);
-        string text = (v.Name=="" ? "" : v.Name+"\n") + (expired ? "재확인 필요" : "잔여 " + left) +
+        string text = (v.Name=="" ? "" : v.Name+"\n") + (expired ? "재확인 필요" : showUsed ? "사용 "+left+" · 잔여 "+v.Percent : "잔여 "+left+" · 사용 "+v.UsedPercent) +
             (v.Resets is { } dt ? "\n" + dt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss") + " 초기화" + (expired ? "" : " ("+after+")") : "") +
             (stale ? "\n마지막 확인 시점의 값입니다." : "");
         box.ToolTip=text;

@@ -194,7 +194,7 @@
     </Border>
     <DockPanel Grid.Row="1" Margin="32,22,32,17" LastChildFill="False">
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <TextBlock FontSize="24" FontWeight="Bold" Text="계정별 잔여 한도" VerticalAlignment="Center" />
+        <TextBlock x:Name="Heading" FontSize="24" FontWeight="Bold" Text="계정별 잔여 한도" VerticalAlignment="Center" />
         <Border Background="#E2E8F6" Padding="9,2" CornerRadius="6" Margin="12,3,0,0" VerticalAlignment="Center">
           <TextBlock x:Name="CountLabel" FontWeight="Bold" Foreground="#395180" FontSize="14"/>
         </Border>
