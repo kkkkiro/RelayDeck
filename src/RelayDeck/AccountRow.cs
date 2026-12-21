@@ -78,6 +78,14 @@ internal sealed class AccountRow : Border
         Visibility=Visibility.Collapsed };
     readonly StackPanel[] gauges = [new(),new(),new()];
     public Button Run { get; } = new() { Height = 36, Width = 81, Padding = new Thickness(5,0,5,0) };
+    public RadioButton MergeSessions {get;}=Mode("합치기","‘합치기’를 선택한 계정끼리 세션을 공유합니다.");
+    public RadioButton AccountSessions {get;}=Mode("계정별","이 계정의 대화만 사용합니다.");
+    static RadioButton Mode(string label,string hint)
+    {
+        var button=new RadioButton {Content=label,ToolTip=hint,Width=55,Height=26,FontSize=12};
+        button.SetResourceReference(StyleProperty,"Mode");
+        return button;
+    }
     public Button More { get; } = new() { Height = 34, Width = 31, MinWidth = 30, Padding = new Thickness(0),
         Margin = new Thickness(4,0,0,0), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent,
         Content = Ui.Text("•••", 12, "#455976", true), ToolTip = "계정 메뉴" };
@@ -109,14 +117,21 @@ internal sealed class AccountRow : Border
             Grid.SetColumn(slot, i+1);
             columns.Children.Add(slot);
         }
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,0,0,0) };
+        var actions=new StackPanel {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,0,0)};
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         Grid.SetColumn(resetReading,4);
         columns.Children.Add(resetReading);
-        Grid.SetColumn(buttons,5);
+        Grid.SetColumn(actions,5);
         buttons.Children.Add(Run);
         ToolTipService.SetShowOnDisabled(Run,true);
         buttons.Children.Add(More);
-        columns.Children.Add(buttons);
+        actions.Children.Add(buttons);
+        var modes=new StackPanel {Orientation=Orientation.Horizontal};
+        modes.Children.Add(MergeSessions);
+        modes.Children.Add(AccountSessions);
+        actions.Children.Add(new Border {Background=Ui.Brush("#EAF0F8"),CornerRadius=new CornerRadius(8),
+            HorizontalAlignment=HorizontalAlignment.Left,Padding=new Thickness(3),Margin=new Thickness(0,7,0,0),Child=modes});
+        columns.Children.Add(actions);
     }
 
     void Highlight()
@@ -334,11 +349,13 @@ internal sealed class AccountRow : Border
         Run.ToolTip = login ? "일반 창에서 로그인 · 시크릿 창은 ••• 메뉴에서 선택" : SessionBusy ?
             (TerminalMode && Resume ? "현재 공유 세션의 터미널에서 먼저 /exit를 실행하세요." : "실행 준비 중입니다.") :
             Profile.Label + (Resume ? " 계정으로 선택한 대화 이어서 실행" : TerminalMode ? " 계정으로 새 터미널 실행" :
-            " 계정으로 전환 · 기존 Desktop 종료 후 세션 공유 설정에 따라 동기화하고 열기");
+            " 계정으로 전환 · 기존 Desktop 종료 후 선택한 세션 모드로 열기");
         Run.IsEnabled = !NoCli && !SigningIn && !Launching && (login ? !Busy : Who != null && !SessionBusy);
         More.IsEnabled = !SigningIn && !Launching;
         AutomationProperties.SetName(Run, (string)Run.ToolTip);
         AutomationProperties.SetName(More, Profile.Label + " 계정 메뉴");
+        AutomationProperties.SetName(MergeSessions,Profile.Label+" 세션 합치기");
+        AutomationProperties.SetName(AccountSessions,Profile.Label+" 계정별 세션");
     }
 
     static FrameworkElement MakeGauge(WindowLimit v, DateTimeOffset now, bool stale, bool showRemaining, bool showUsed)

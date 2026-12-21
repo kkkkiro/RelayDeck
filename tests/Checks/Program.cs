@@ -219,6 +219,24 @@ internal static class Program
             session.Pid=0;
             opts.Share=false;
             Assert(opts.Current()==null,"independent mode");
+            var accountFile=new FileInfo(transcript);
+            Assert(Conversation.AccountOnly(opts,a,accountFile),"the original account can resume its own history after leaving sharing");
+            opts.SetMerge(a,true,false);
+            opts.SetMerge(b,true,true);
+            Assert(opts.Current()==null && !opts.CanShare(session) && opts.MergeTerminal(b),
+                "removing the source hides its conversation even when another account is still sharing");
+            Assert(!Conversation.InProjects(b,transcript),"an excluded profile's file cannot be attached through a different account");
+            opts.SetMerge(a,true,true);
+            var local=new Preferences{Profiles=[a,b],Folder=work,Share=false};
+            Assert(Conversation.AccountOnly(local,a,accountFile) && !Conversation.AccountOnly(local,b,accountFile),
+                "only the selected profile can resume its own transcript");
+            local.Folder=root;
+            Assert(!Conversation.AccountOnly(local,a,accountFile),"cannot resume an account session from another project");
+            local.Folder=work;
+            var inUse=new RunningTerminal {ResumedId=session.Id};
+            inUse.Track(System.Diagnostics.Process.GetCurrentProcess(),a);
+            local.Independent.Add(inUse);
+            Assert(!Conversation.AccountOnly(local,a,accountFile),"prevent resuming a running account session twice");
             opts.Share=true;
             opts.Folder=Path.Combine(work,"other");
             Assert(opts.Current()==null,"project isolation");
@@ -431,6 +449,10 @@ internal static class Program
         var cData=new Readout(third,[Limit(50)]);
         Profile? Pick(string activeModel="opus")=>RelayPolicy.Choose(p,owner,activeModel,tried,[(a,new(owner,[Limit(0)])),(b,bData),(c,cData)],now);
         Assert(Pick()==c,"highest minimum remaining across applicable windows");
+        p.SetMerge(c,true,false);
+        Assert(Pick()==b && p.MergeDesktop(c) && !RelayPolicy.Allowed(p,c,third),
+            "exclude an independent terminal from auto-switch even when it has more room and a prior opt-in");
+        p.SetMerge(c,true,true);
         p.PreferSoonestReset=true;
         p.Save(dir);
         p=Preferences.Load(dir);
@@ -562,8 +584,11 @@ internal static class Program
         string[] labels=["스튜디오","개인 작업","개발 팀","연구실","새 계정"];
         void Draw(string file,int number,int width,int height)
         {
-            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar",TerminalMode=file is "calendar" or "terminal"};
+            var settings=new Preferences {Folder=@"C:\Projects\Workspace",ShowRemainingTime=file!="calendar",
+                TerminalMode=file is "calendar" or "terminal" or "account-terminal",Share=!file.StartsWith("account-")};
             for(int i=0;i<number;i++)settings.Profiles.Add(new(labels[i],@"C:\Profile"+i));
+            if(file is "preview" or "terminal")
+                foreach(int i in new[]{1,3})settings.SetMerge(settings.Profiles[i],settings.TerminalMode,false);
             if(file is "preview" or "calendar" or "terminal")
             {
                 settings.AutoSwitch=file=="terminal";
@@ -581,10 +606,17 @@ internal static class Program
             }
             var win=new MainWindow(settings,true);
             win.Preview(rows[..number],t,file is "preview" or "terminal" ? settings.Profiles[2].Directory : null);
+            Assert(win.Rows.Children.Cast<AccountRow>().All(r=>r.MergeSessions.IsChecked==settings.Merges(r.Profile,settings.TerminalMode)
+                && r.AccountSessions.IsChecked!=r.MergeSessions.IsChecked) &&
+                (win.ConnectSession.Visibility==Visibility.Visible)==(settings.TerminalMode && settings.Profiles.Any(settings.MergeTerminal)),
+                file+" exposes each account's selected session mode");
             if(file=="terminal")
             {
                 var owner=(AccountRow)win.Rows.Children[2];
                 var origin=(AccountRow)win.Rows.Children[0];
+                var local=(AccountRow)win.Rows.Children[1];
+                Assert(!local.Resume && local.Run.IsEnabled && !local.SessionBusy,
+                    "a busy shared session leaves the independent account free to open a new terminal");
                 Assert(!Labels(owner).Contains("● 실행 중") && !owner.Run.IsEnabled &&
                     !win.RunningLabel.Text.Contains(owner.Profile.Label),"hide the Desktop owner in terminal mode");
                 Assert(origin.OwnsSession && Labels(origin).Contains("● 실행 중") && !origin.Run.IsEnabled &&
@@ -614,6 +646,8 @@ internal static class Program
         }
         Draw("preview",4,1120,788);
         Draw("terminal",4,1120,872);
+        Draw("account-desktop",4,920,788);
+        Draw("account-terminal",4,920,860);
         Draw("calendar",4,1120,830);
         Draw("narrow",5,906,958);
         Draw("empty",0,1000,472);

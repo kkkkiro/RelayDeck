@@ -18,12 +18,18 @@ internal sealed class DesktopTranscripts
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern bool CreateHardLinkW(string newName,string existingName,IntPtr security);
     static string Extended(string path)=>path.StartsWith(@"\\") ? path : @"\\?\"+path;
-    static (uint,uint,uint) Identity(string path)
+    static FileInfoNative Inspect(string path)
     {
         if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))throw new IOException();
         using var file=File.OpenHandle(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
         if(!GetFileInformationByHandle(file,out var info) || (info.IndexHigh==0 && info.IndexLow==0) ||
             (info.Attributes & (uint)(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)throw new IOException();
+        return info;
+    }
+    internal static bool SingleLink(string path)=>Inspect(path).Links==1;
+    static (uint,uint,uint) Identity(string path)
+    {
+        var info=Inspect(path);
         return (info.Volume,info.IndexHigh,info.IndexLow);
     }
 

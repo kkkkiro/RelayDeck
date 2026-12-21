@@ -75,7 +75,8 @@ public partial class MainWindow : Window
 
     void Fit(bool initial)
     {
-        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(320+(settings.TerminalMode ? settings.AutoSwitch?96:56 : 0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
+        bool relay=settings.AutoSwitch && settings.Profiles.Any(settings.MergeTerminal);
+        double desired=Math.Min(SystemParameters.WorkArea.Height-16,(320+(settings.TerminalMode ? relay?96:56 : 0)+Math.Max(1,Math.Min(6, accounts.Count))*122)*scale+38);
         if(WindowState==WindowState.Normal && (initial||Height<desired))
         {
             Height=desired;
@@ -85,6 +86,8 @@ public partial class MainWindow : Window
     void Insert(Profile p)
     {
         var r=new AccountRow(p,accounts.Count);
+        r.MergeSessions.Click+=(_,_)=>SetSessionMode(r,true);
+        r.AccountSessions.Click+=(_,_)=>SetSessionMode(r,false);
         r.Run.Click+=async (_,_)=>{
             if(r.NeedsLogin)await SignIn(r);
             else if(settings.TerminalMode)await LaunchTerminal(r);
@@ -113,8 +116,14 @@ public partial class MainWindow : Window
             Item("기존 창 유지하고 열기",async ()=>await OpenDesktop(r,keepOpen:true),
                 ready && !opening && r.Who!=null && !r.RunningInMode,
                 r.RunningInMode ? "이 계정의 Claude Desktop이 이미 열려 있습니다." :
-                DesktopSharing ? "저장된 Code 세션을 이 계정에 반영하고 엽니다. 같은 대화를 두 창에서 동시에 진행하지 마세요." :
-                "세션 공유가 꺼져 있어 동기화 없이 이 계정을 엽니다.");
+                settings.MergeDesktop(r.Profile) ? "참여 계정의 Code 세션을 반영합니다. 같은 대화를 두 창에서 동시에 진행하지 마세요." :
+                "기존 창은 유지하고 이 계정의 Code 세션만 표시합니다.");
+            m.Items.Add(new Separator());
+        }
+        else if(!settings.MergeTerminal(r.Profile))
+        {
+            Item("이 계정 세션 이어가기…",async ()=>await LaunchTerminal(r,resumeAccount:true),
+                ready && !opening && r.Who!=null && cli!=null,"현재 작업 폴더에서 이 계정에만 저장된 대화를 고릅니다.");
             m.Items.Add(new Separator());
         }
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
@@ -136,9 +145,11 @@ public partial class MainWindow : Window
                 "계정 제거",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
             if(ResetWeb.Key(r.Profile,r.Who) is {} key && settings.ResetWebProfiles.Contains(key))
                 await ManageResets(r,true,removing:true);
+            settings.SetMerge(r.Profile,true,false);
+            settings.SetMerge(r.Profile,false,false);
             settings.Profiles.Remove(r.Profile);
             settings.SwitchAccounts.Remove(RelayPolicy.Key(r.Profile,r.Who));
-            foreach(var w in watches.Values.Where(w=>w.Profile==r.Profile).ToArray())Disarm(w.Session.Id);
+            StopExcludedWatches();
             accounts.Remove(r);
             Rows.Children.Remove(r);
             Save();
@@ -332,9 +343,10 @@ public partial class MainWindow : Window
         }
     }
 
-    internal async Task LaunchTerminal(AccountRow r)
+    internal async Task LaunchTerminal(AccountRow r,bool resumeAccount=false)
     {
-        if(!settings.TerminalMode || cli==null || r.Launching || r.SigningIn || r.Who==null || opening) return;
+        if(!settings.TerminalMode || cli==null || r.Launching || r.SigningIn || r.Who==null || opening ||
+            (resumeAccount && settings.MergeTerminal(r.Profile))) return;
         var intended=r.Who;
         if(!Directory.Exists(settings.Folder) && !Pick()) return;
         if(!accounts.Contains(r)) return;
@@ -343,6 +355,8 @@ public partial class MainWindow : Window
         Sessions();
         try
         {
+            var local=resumeAccount ? Dialog.PickAccountSession(this,settings,r.Profile) : null;
+            if(resumeAccount && local==null)return;
             var auth=await cli.Check(r.Profile,closed.Token);
             if(auth.User==null || auth.User!=intended || auth.User!=r.Who)
             {
@@ -351,7 +365,7 @@ public partial class MainWindow : Window
                 await Fetch(r);
                 return;
             }
-            StartTerminal(r);
+            StartTerminal(r,local);
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException)
@@ -387,6 +401,9 @@ public partial class MainWindow : Window
         var p=Dialog.Edit(this,settings,null,out var loginMode);
         if(p==null) return;
         settings.Profiles.Add(p);
+        // Adding a profile must not start copying its sessions before a choice is made.
+        settings.SetMerge(p,false,false);
+        settings.SetMerge(p,true,false);
         Insert(p);
         var row=accounts[^1];
         row.NoCli=cli==null;

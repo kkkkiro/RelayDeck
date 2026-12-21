@@ -227,7 +227,8 @@ internal sealed partial class Dialog : Window
         foreach (int n in options) selector.Items.Add(n==0?"사용 안 함":n+"분마다");
         selector.SelectedIndex=Array.IndexOf(options,current.Interval);
         d.body.Children.Add(selector);
-        var relayGroup=new StackPanel {Visibility=current.TerminalMode ? Visibility.Visible : Visibility.Collapsed};
+        bool allowRelay=current.TerminalMode && current.Profiles.Any(current.MergeTerminal);
+        var relayGroup=new StackPanel {Visibility=allowRelay ? Visibility.Visible : Visibility.Collapsed};
         d.body.Children.Add(relayGroup);
         relayGroup.Children.Add(Caption("터미널 공유 세션"));
         var auto=new CheckBox { Content="한도 소진 시 다른 계정으로 자동 전환",IsChecked=current.AutoSwitch,
@@ -254,9 +255,9 @@ internal sealed partial class Dialog : Window
         DescribePriority();
         panel.Children.Add(hint);
         panel.Children.Add(Caption("참여 계정"));
-        panel.Children.Add(Info("이전 대화와 도구 결과가 다음 계정에 전달되고, 작업 재개 요청이 자동으로 전송됩니다. 공유가 허용된 계정만 선택하세요."));
+        panel.Children.Add(Info("‘합치기’를 선택한 계정만 표시됩니다. 이전 대화와 도구 결과가 다음 계정에 전달되고, 작업 재개 요청이 자동으로 전송됩니다."));
         var choices=new List<(CheckBox Box,string Key,string Login)>();
-        foreach(var account in accounts)
+        foreach(var account in accounts.Where(a=>current.MergeTerminal(a.Profile)))
         {
             var key=RelayPolicy.Key(account.Profile,account.Who);
             var pick=new CheckBox {
@@ -307,8 +308,12 @@ internal sealed partial class Dialog : Window
             current.ShowUsed=used.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;
             current.PreferSoonestReset=byReset.IsChecked==true;
-            if(current.TerminalMode && current.AutoSwitch)
-                current.SwitchAccounts=choices.Where(x=>x.Box.IsChecked==true && x.Key.Length!=0).Select(x=>x.Key).ToHashSet();
+            if(allowRelay && current.AutoSwitch)
+                foreach(var choice in choices.Where(x=>x.Key.Length!=0))
+                {
+                    if(choice.Box.IsChecked==true)current.SwitchAccounts.Add(choice.Key);
+                    else current.SwitchAccounts.Remove(choice.Key);
+                }
             current.Executable=custom;
             d.DialogResult=true;
         };

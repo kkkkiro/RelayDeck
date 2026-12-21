@@ -226,15 +226,16 @@
       </DockPanel>
       <Border Height="1" Background="#D4DDEB" Margin="0,9,0,9" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
       <DockPanel>
-        <CheckBox x:Name="Sharing" Content="세션 공유" VerticalAlignment="Center" VerticalContentAlignment="Center"
-                  FontWeight="Bold" FontSize="13" Click="ShareClick" ToolTip="Desktop의 Code 탭에 저장한 세션을 계정 간에 공유합니다."/>
+        <Border Background="White" CornerRadius="6" Padding="10,6" VerticalAlignment="Center">
+          <TextBlock x:Name="SessionSummary" FontWeight="SemiBold" FontSize="13" Foreground="#284367"/>
+        </Border>
         <local:Hint x:Name="SharingHelp" Topic="Share" Margin="0,0,6,0"/>
-        <local:Hint Topic="Connect" DockPanel.Dock="Right" Margin="2,0,0,0" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
+        <local:Hint Topic="Connect" DockPanel.Dock="Right" Margin="2,0,0,0" Visibility="{Binding Visibility,ElementName=ConnectSession}"/>
         <Button x:Name="ConnectSession" Content="기존 세션 연결" DockPanel.Dock="Right" Height="31" Padding="12,0"
-                Click="ConnectClick" Margin="10,0,0,0" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
+                Click="ConnectClick" Margin="10,0,0,0"/>
         <ComboBox x:Name="SessionList" Height="31" Width="235" Margin="7,0,12,0" FontSize="13"
                   Padding="8,4" Background="White" BorderBrush="#CCD7EB" VerticalContentAlignment="Center"
-                  AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged" Visibility="{Binding Visibility,ElementName=FolderPanel}"/>
+                  AutomationProperties.Name="공유 대화 선택" SelectionChanged="SessionChanged" Visibility="{Binding Visibility,ElementName=ConnectSession}"/>
         <TextBlock x:Name="SessionHint" FontSize="13" Foreground="#3D5176" VerticalAlignment="Center" TextWrapping="Wrap"/>
       </DockPanel>
       <DockPanel x:Name="RelayPanel" Visibility="Collapsed" Margin="0,8,0,0">

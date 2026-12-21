@@ -19,13 +19,39 @@ internal sealed class Preferences
     public List<Profile> Profiles { get; set; } = [];
     public HashSet<string> ResetWebProfiles { get; set; } = [];
     public bool Share { get; set; } = true;
+    // A missing list inherits the old dashboard switch until the first row is changed.
+    public HashSet<string>? DesktopMembers { get; set; }
+    public HashSet<string>? TerminalMembers { get; set; }
+    public bool MergeDesktop(Profile p)=>DesktopMembers?.Contains(Normalize(p.Directory)) ?? DesktopShare ?? Share;
+    public bool MergeTerminal(Profile p)=>TerminalMembers?.Contains(Normalize(p.Directory)) ?? Share;
+    public bool Merges(Profile p,bool terminal)=>terminal ? MergeTerminal(p) : MergeDesktop(p);
+    public void SetMerge(Profile profile,bool terminal,bool merge)
+    {
+        HashSet<string> Members()=>Profiles.Where(p=>Merges(p,terminal)).Select(p=>Normalize(p.Directory))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var members=terminal ? (TerminalMembers??=Members()) : (DesktopMembers??=Members());
+        string path=Normalize(profile.Directory);
+        if(merge)members.Add(path);
+        else members.Remove(path);
+    }
+    public bool CanShare(Conversation s)=>Profiles.Any(p=>MergeTerminal(p) && Same(p.Directory,s.Origin) &&
+        (s.FileName=="" || CanShareFile(p,s.FileName)));
+    public bool CanShareFile(Profile source,string file)
+    {
+        if(!MergeTerminal(source) || !Conversation.InProjects(source,file))return false;
+        // Desktop hard links may leave a second path to the same conversation in
+        // an opted-out profile. Do not offer that transcript through an alias.
+        var project=Path.GetFileName(Path.GetDirectoryName(file))!;
+        return !Profiles.Any(p=>!MergeTerminal(p) &&
+            File.Exists(Path.Combine(p.Directory,"projects",project,Path.GetFileName(file))));
+    }
     public List<Conversation> Conversations { get; set; } = [];
     public List<RunningTerminal> Independent { get; set; } = [];
     public Dictionary<string,Guid> Selected { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Conversation? Current()
     {
-        if (!Share || Folder.Length==0 || !Selected.TryGetValue(Folder,out var id)) return null;
-        return Conversations.FirstOrDefault(s=>s.Id==id && Same(s.Folder,Folder));
+        if (Folder.Length==0 || !Selected.TryGetValue(Folder,out var id)) return null;
+        return Conversations.FirstOrDefault(s=>s.Id==id && Same(s.Folder,Folder) && CanShare(s));
     }
     public static string DefaultConfig => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RelayDeck");
@@ -60,6 +86,8 @@ internal sealed class Preferences
             throw new InvalidDataException();
         if (result.Interval is not (0 or 5 or 10 or 15 or 30)) result.Interval = 5;
         result.Selected=new(result.Selected??[],StringComparer.OrdinalIgnoreCase);
+        if(result.DesktopMembers!=null)result.DesktopMembers=new(result.DesktopMembers,StringComparer.OrdinalIgnoreCase);
+        if(result.TerminalMembers!=null)result.TerminalMembers=new(result.TerminalMembers,StringComparer.OrdinalIgnoreCase);
         result.Conversations??=[];
         result.Independent??=[];
         result.Independent.RemoveAll(s=>s==null || s.Pid<=0 || s.StartUtc<=0 || !Path.IsPathFullyQualified(s.RunningProfile??""));

@@ -12,9 +12,9 @@ internal static class ScreenHelp
 {
     internal static readonly Dictionary<string,HelpEntry> Topics=new()
     {
-        ["Share"]=new("세션 공유","켜 두면 Claude Desktop의 Code 탭에 저장된 대화를 다른 계정에서 이어갈 수 있습니다. 일반 채팅과 Cowork는 제외됩니다."),
+        ["Share"]=new("합치기 · 계정별","실행 버튼 아래에서 고르세요. ‘합치기’를 선택한 계정끼리만 Code 탭의 대화를 공유합니다. ‘계정별’은 다음 실행부터 해당 계정의 대화만 보여 줍니다."),
         ["Launch"]=new("실행 · 새 창","기존 Desktop 창을 닫고 선택한 계정으로 엽니다. 진행 중인 작업과 입력을 먼저 저장하세요."),
-        ["Keep"]=new("기존 창 유지하고 열기","계정의 ••• 메뉴에서 선택하세요. 기존 창을 열어 둔 채 저장된 세션을 새 창에 반영합니다. 같은 대화를 동시에 편집하지 마세요."),
+        ["Keep"]=new("기존 창 유지하고 열기","계정의 ••• 메뉴에서 선택하세요. 기존 창은 유지하고 새 창에 선택한 세션 모드를 적용합니다. 같은 대화를 동시에 편집하지 마세요."),
         ["Add"]=new("계정 추가","일반 창은 Claude 웹에 로그인한 계정으로 연결됩니다. 다른 계정을 추가할 때는 시크릿 창도 쓸 수 있습니다."),
         ["Account"]=new("계정 · 실행 중","선택한 모드에서 실행 중인 계정만 초록색으로 표시합니다. Desktop 창과 터미널은 따로 확인합니다. 주황색은 별도 작업에 대한 안내입니다."),
         ["Five"]=new("5시간","현재 5시간 구간에 남은 한도입니다. 정보 없음은 조회 결과에 이 항목이 빠졌다는 뜻입니다."),
@@ -23,10 +23,10 @@ internal static class ScreenHelp
         ["Reset"]=new("초기화권","‘계정 선택’에서 등록된 이메일을 고르고 ‘선택 조회’를 누르면 기존 로그인으로 조회합니다. 초기화권이 제공되지 않으면 ‘웹 연결’에서 별도 인증할 수 있습니다. 종류별 수량과 가장 이른 만료를 표시합니다."),
         ["Refresh"]=new("새로고침 · 설정","F5로 모든 계정을 다시 조회합니다. 톱니바퀴에서 조회 간격과 초기화 시간 표시 방식을 바꿀 수 있습니다."),
         ["Folder"]=new("작업 폴더","터미널을 시작할 프로젝트 폴더입니다. Desktop의 Code 탭을 열 때는 선택할 필요가 없습니다."),
-        ["TerminalShare"]=new("세션 공유","선택한 작업 폴더에서 터미널 대화를 계정 간에 이어갑니다. 끄면 계정마다 독립된 새 대화를 시작합니다."),
+        ["TerminalShare"]=new("합치기 · 계정별","‘합치기’ 계정끼리만 같은 작업 폴더의 대화를 이어갑니다. ‘계정별’에서는 ••• → 이 계정 세션 이어가기로 이전 대화를 고릅니다."),
         ["TerminalLaunch"]=new("실행 · 이어서","선택한 계정으로 Claude Code 터미널을 엽니다. 대화를 바꾸려면 기존 터미널에서 /exit로 종료하세요."),
-        ["Connect"]=new("기존 세션 연결","터미널에서 저장한 대화를 선택합니다. 연결하면 실행 버튼이 ‘이어서’로 바뀝니다. Desktop 세션 공유에는 필요 없습니다."),
-        ["Switch"]=new("자동 전환","설정에서 선택한 계정으로 한도 소진 시 터미널 대화를 이어갑니다. Desktop의 열린 창은 자동으로 바뀌지 않습니다.")
+        ["Connect"]=new("기존 세션 연결","터미널에서 저장한 대화를 선택합니다. 연결하면 다른 계정에서도 ‘이어서’를 누를 수 있습니다."),
+        ["Switch"]=new("자동 전환","터미널에서 ‘합치기’를 고른 계정 중 설정에서 참여를 허용한 계정으로만 전환합니다.")
     };
 }
 
@@ -63,7 +63,7 @@ internal sealed partial class Dialog
         guide.accept.Click+=(_,_)=>guide.DialogResult=true;
         guide.problem.Visibility=Visibility.Collapsed;
         guide.bottom.Margin=new Thickness(0,18,0,0);
-        var intro=Ui.Text("상단에서 Desktop 또는 터미널을 선택한 뒤 계정의 ‘실행’을 누르세요.\n모드만 바꾸면 열린 창은 유지됩니다. 세션 공유 설정은 모드별로 저장됩니다.",14,"#20459D",true);
+        var intro=Ui.Text("각 계정의 실행 버튼 아래에서 ‘합치기’ 또는 ‘계정별’을 선택하세요.\nDesktop과 터미널은 계정마다 선택을 따로 기억합니다.",14,"#20459D",true);
         intro.TextWrapping=TextWrapping.Wrap;
         intro.LineHeight=23;
         guide.body.Children.Add(new Border {Background=Ui.Brush("#EEF4FF"),CornerRadius=new CornerRadius(8),

@@ -10,23 +10,23 @@ public partial class MainWindow
 
     bool InTransfer(Conversation s) => watches.TryGetValue(s.Id,out var watch) && watch.Pending;
     bool Active(RelayWatch w) => watches.GetValueOrDefault(w.Session.Id)==w &&
-        settings.Conversations.Contains(w.Session) && RelayPolicy.Allowed(settings,w.Profile,w.User) &&
+        settings.Conversations.Contains(w.Session) && settings.CanShare(w.Session) && RelayPolicy.Allowed(settings,w.Profile,w.User) &&
         accounts.Any(r=>r.Profile==w.Profile && r.Who==w.User && !r.SigningIn);
 
     void UpdateRelay()
     {
-        RelayPanel.Visibility=settings.AutoSwitch && (settings.TerminalMode || watches.Values.Any(w=>w.Pending))
+        bool enabled=settings.AutoSwitch && settings.Profiles.Any(settings.MergeTerminal);
+        RelayPanel.Visibility=enabled && (settings.TerminalMode || watches.Values.Any(w=>w.Pending))
             ? Visibility.Visible : Visibility.Collapsed;
-        if(!settings.AutoSwitch)return;
+        if(!enabled)return;
         CancelRelay.Visibility=watches.Values.Any(w=>w.Pending) ? Visibility.Visible : Visibility.Collapsed;
         int count=accounts.Where(a=>RelayPolicy.Allowed(settings,a.Profile,a.Who))
             .Select(a=>a.Who!.Email).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var current=settings.Current();
         var watch=current==null ? null : watches.GetValueOrDefault(current.Id);
         string priority=Ui.SwitchPriority(settings.PreferSoonestReset);
-        RelayText.Text=!settings.Share ? "세션 공유를 켜면 자동 전환을 사용할 수 있습니다." :
-            relayMessage!="" ? relayMessage :
-            count<2 ? "설정에서 로그인한 계정을 2개 이상 선택하세요." :
+        RelayText.Text=relayMessage!="" ? relayMessage :
+            count<2 ? "‘합치기’ 계정 두 개 이상을 설정에서 자동 전환에 추가하세요." :
             watch!=null && Active(watch) ? watch.Confirmed
                 ? $"{watch.Profile.Label} · 한도 오류 감지 중  ·  참여 계정 {count}개  ·  {priority}"
                 : "Claude Code 연결 대기 중 · 터미널의 초기 안내와 훅 설정을 확인하세요." :
@@ -54,6 +54,8 @@ public partial class MainWindow
 
     void StartShared(Conversation s,Profile profile,Identity user,string[] args,HashSet<string>? tried)
     {
+        if(!settings.MergeTerminal(profile) || !settings.CanShare(s))
+            throw new InvalidOperationException("이 대화의 원래 계정과 실행할 계정 모두 ‘합치기’를 선택해야 합니다.");
         Disarm(s.Id);
         relayMessage="";
         if(!RelayPolicy.Allowed(settings,profile,user))

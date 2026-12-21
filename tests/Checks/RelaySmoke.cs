@@ -12,6 +12,12 @@ internal static class RelaySmoke
 {
     [DllImport("kernel32.dll")] static extern bool FreeConsole();
     static Identity Login(string name)=>new(name+"@example.org","max","test");
+    static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
+    {
+        if(parent is T t)yield return t;
+        foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+            foreach(var item in Find<T>(child))yield return item;
+    }
     public static int Run(string mode)
     {
         if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch"))return 2;
@@ -96,6 +102,7 @@ internal static class RelaySmoke
                             if(opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
                                 (mode=="independent" && Preferences.Load(root).Independent.Count!=0))
                                 throw new Exception("stale process or unexpected shared session");
+                            if(mode=="independent")await ResumeAccount(app,window,opts,rows[1]);
                             File.AppendAllText(report,"No false Desktop indicator, terminal tracking cleared\nPASS\n");
                             app.Shutdown(0);return;
                         }
@@ -151,6 +158,53 @@ internal static class RelaySmoke
         return app.Run(window);
     }
 
+    static async Task ResumeAccount(Application app,MainWindow window,Preferences opts,AccountRow row)
+    {
+        var root=opts.Folder;
+        var project=System.Text.RegularExpressions.Regex.Replace(root,"[^a-zA-Z0-9]","-");
+        string History(Profile profile,Guid id)
+        {
+            var dir=Directory.CreateDirectory(Path.Combine(profile.Directory,"projects",project));
+            var path=Path.Combine(dir.FullName,id+".jsonl");
+            File.WriteAllText(path,"{\"type\":\"user\"}");
+            return path;
+        }
+        var id=Guid.NewGuid();
+        string selected=History(row.Profile,id);
+        History(opts.Profiles[0],Guid.NewGuid());
+        var shared=new Conversation{Folder=root,Origin=row.Profile.Directory};
+        shared.FileName=History(row.Profile,shared.Id);
+        opts.Conversations.Add(shared);
+        opts.Selected[root]=shared.Id;
+        row.MergeSessions.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        if(!row.Resume || opts.Current()!=shared)throw new Exception("lost shared selection");
+        row.AccountSessions.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        if(row.Resume || opts.Current()!=null || window.SessionList.Items.Count!=0 || window.RelayPanel.IsVisible)
+            throw new Exception("shared selection in account mode");
+        bool scoped=false;
+        _=window.Dispatcher.BeginInvoke(new Action(()=>{
+            var dialog=app.Windows.OfType<Dialog>().Single();
+            dialog.Opacity=0;
+            var list=Find<ListBox>(dialog).Single();
+            list.SelectedItem=list.Items.Cast<ListBoxItem>().SingleOrDefault(item=>item.ToolTip as string==selected);
+            scoped=list.Items.Count==2 && list.SelectedItem!=null;
+            if(!scoped){dialog.DialogResult=false;return;}
+            Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }),System.Windows.Threading.DispatcherPriority.Loaded);
+        var resume=window.AccountMenu(row).Items.OfType<MenuItem>().Single(m=>m.Header?.ToString()=="이 계정 세션 이어가기…");
+        resume.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var resumed=Path.Combine(root,"local-resume");
+        try
+        {
+            for(int n=0;n<80 && (!File.Exists(resumed) || !row.RunningInMode);n++)await Task.Delay(100);
+            var saved=Preferences.Load(root);
+            if(!scoped || !row.RunningInMode || !File.Exists(resumed) || File.ReadAllText(resumed)!=selected ||
+                saved.MergeTerminal(row.Profile) || saved.Selected[root]!=shared.Id || saved.Independent.Single().ResumedId!=id)
+                throw new Exception("account-only resume did not preserve isolation and the shared selection");
+        }
+        finally {File.WriteAllText(Path.Combine(root,"finish-local"),"");}
+    }
+
     static int DesktopTest(Application app,Preferences opts,string root,string report,string mode)
     {
         opts.Folder="";
@@ -163,16 +217,22 @@ internal static class RelaySmoke
             for(int i=0;i<230;i++){if(check())return;await Task.Delay(100);}
             throw new TimeoutException();
         }
-        void Toggle(bool value)
+        void Toggle(AccountRow row,bool value)
         {
-            window.Sharing.IsChecked=value;
-            window.Sharing.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            var choice=value ? row.MergeSessions : row.AccountSessions;
+            if(!choice.IsEnabled)throw new Exception("session modes disabled");
+            choice.IsChecked=true;
+            choice.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            window.UpdateLayout();
+            if(row.MergeSessions.IsChecked!=value || row.AccountSessions.IsChecked==value)
+                throw new Exception("session modes must be mutually exclusive");
         }
         window.Loaded+=async (_,_)=>{
             try
             {
                 var rows=window.Rows.Children.Cast<AccountRow>().ToArray();
-                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && window.Sharing.IsEnabled);
+                bool Ready()=>rows.All(r=>r.MergeSessions.IsEnabled);
+                await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && Ready());
                 foreach(var p in opts.Profiles)File.Delete(Path.Combine(p.Directory,"auth-confirmed"));
                 if(mode is "desktop-switch" or "desktop-keep")
                 {
@@ -184,7 +244,7 @@ internal static class RelaySmoke
                     {
                         try
                         {
-                            await Wait(()=>targets[0].Open && rows[0].RunningInMode && window.Sharing.IsEnabled);
+                            await Wait(()=>targets[0].Open && rows[0].RunningInMode && Ready());
                             window.TerminalMode.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                             if(window.RunningLabel.Text!="" || rows.Any(r=>r.RunningInMode))throw new Exception("Desktop A must disappear in terminal mode");
                             await Task.Delay(1750);
@@ -253,29 +313,55 @@ internal static class RelaySmoke
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();
                 }
-                Toggle(false);
-                await Wait(()=>window.Sharing.IsChecked==false && window.Sharing.IsEnabled);
+                Toggle(rows[1],false);
+                await Wait(Ready);
+                if(rows[0].MergeSessions.IsChecked!=true || rows[2].MergeSessions.IsChecked!=true)
+                    throw new Exception("changing B affected the other rows");
                 SelectMode(terminal);
                 if(!window.ChooseFolder.IsVisible || !window.SessionList.IsVisible || !window.ConnectSession.IsVisible ||
-                    !window.RelayPanel.IsVisible || window.Sharing.IsChecked!=true ||
+                    !window.RelayPanel.IsVisible || !rows.All(r=>r.MergeSessions.IsChecked==true) ||
                     window.AccountMenu(rows[1]).Items.OfType<MenuItem>().Any(m=>m.Header?.ToString()=="기존 창 유지하고 열기"))
                     throw new Exception("terminal controls and sharing must be independent");
-                var restored=new MainWindow(Preferences.Load(root),true);
-                if((restored.FindName("TerminalMode") as RadioButton)?.IsChecked!=true)
-                    throw new Exception("terminal mode did not persist");
+                Toggle(rows[2],false);
+                bool scoped=false;
+                _=window.Dispatcher.BeginInvoke(new Action(()=>{
+                    var dialog=app.Windows.OfType<Dialog>().Single();
+                    dialog.Opacity=0;
+                    var profiles=Find<ComboBox>(dialog).First().Items.OfType<Profile>();
+                    scoped=profiles.SequenceEqual(opts.Profiles.Take(2));
+                    dialog.DialogResult=false;
+                }),System.Windows.Threading.DispatcherPriority.Loaded);
+                opts.Folder=root;
+                Dialog.Attach(window,opts);
+                opts.Folder="";
+                if(!scoped)throw new Exception("the existing-session picker offered an excluded account");
+                var read=Preferences.Load(root);
+                var restored=new MainWindow(read,true);
+                if(restored.TerminalMode.IsChecked!=true || read.MergeTerminal(rows[2].Profile) || !read.MergeDesktop(rows[2].Profile) ||
+                   !read.MergeTerminal(rows[1].Profile) || read.MergeDesktop(rows[1].Profile) ||
+                   ((AccountRow)restored.Rows.Children[2]).AccountSessions.IsChecked!=true)
+                    throw new Exception("per-account terminal and Desktop settings did not persist");
                 restored.Close();
+                Toggle(rows[0],false);
+                Toggle(rows[1],false);
+                window.ConnectSession.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(opts.Profiles.Any(opts.MergeTerminal) || window.SessionList.IsVisible || window.ConnectSession.IsVisible || window.RelayPanel.IsVisible ||
+                    !window.AccountMenu(rows[1]).Items.OfType<MenuItem>().Any(m=>m.Header?.ToString()=="이 계정 세션 이어가기…"))
+                    throw new Exception("per-account terminal mode exposed shared controls or enabled sharing");
+                Toggle(rows[0],true);
                 SelectMode(desktop);
-                if(window.Sharing.IsChecked!=false || window.RelayPanel.IsVisible)
+                if(rows[1].AccountSessions.IsChecked!=true || rows[2].MergeSessions.IsChecked!=true || window.RelayPanel.IsVisible)
                     throw new Exception("desktop preferences lost");
-                await Wait(()=>window.Sharing.IsEnabled);
+                await Wait(Ready);
                 var name="local_"+Guid.NewGuid();
                 string Card(DesktopProfile d)=>Path.Combine(d.Cards,name+".json");
                 File.WriteAllText(Card(targets[0]),JsonSerializer.Serialize(new {sessionId=name,cliSessionId=Guid.NewGuid(),cwd=root}));
                 rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"opened-account2")));
-                if(File.Exists(Card(targets[1])))throw new Exception("shared while disabled");
-                Toggle(true);
-                await Wait(()=>window.Sharing.IsChecked==true && window.Sharing.IsEnabled && targets.All(t=>File.Exists(Card(t))));
+                await Wait(()=>Ready() && File.Exists(Card(targets[2])));
+                if(File.Exists(Card(targets[1])))throw new Exception("shared with an excluded account");
+                Toggle(rows[1],true);
+                await Wait(()=>Ready() && targets.All(t=>File.Exists(Card(t))));
                 foreach(var index in new[]{0,2})
                 {
                     rows[index].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -288,7 +374,18 @@ internal static class RelaySmoke
                 if(opts.Folder!="" || opts.Conversations.Count!=0 || opts.Independent.Count!=0 ||
                     window.ChooseFolder.IsVisible || window.SessionList.IsVisible || window.ConnectSession.IsVisible ||
                     !window.SessionHint.Text.Contains("세션 1개 공유 중"))throw new Exception("unexpected Desktop controls or session state");
-                File.WriteAllText(report,"Mode switch, persistence and separate sharing, three Desktop launches without a folder\nPASS\n");
+                await Wait(Ready);
+                Toggle(rows[1],false);
+                await Wait(Ready);
+                File.Delete(Path.Combine(root,"opened-account2"));
+                rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Wait(()=>!rows[1].Launching && File.Exists(Path.Combine(root,"opened-account2")));
+                if(File.Exists(Card(targets[1])) || !File.Exists(Card(targets[0])) || !File.Exists(Card(targets[2])))
+                    throw new Exception("per-account launch should only hide the selected profile's merged copy");
+                await Wait(Ready);
+                Toggle(rows[1],true);
+                await Wait(()=>targets.All(t=>File.Exists(Card(t))));
+                File.WriteAllText(report,"Mode switch, persistence and separate sharing, scoped Desktop launches and reversible merge\nPASS\n");
                 app.Shutdown(0);
             }
             catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
@@ -306,12 +403,6 @@ internal static class RelaySmoke
         }
         var window=new MainWindow(opts,true,opts.Folder){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Preview(opts.Profiles.Select(p=>new Readout(Login(p.Label),[])).ToArray(),DateTimeOffset.Now);
-        static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
-        {
-            if(parent is T t)yield return t;
-            foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
-                foreach(var item in Find<T>(child))yield return item;
-        }
         void Capture(Dialog dialog,string name)
         {
             dialog.UpdateLayout();
@@ -596,6 +687,12 @@ internal static class RelaySmoke
             return 8;
         }
         if(!Preferences.Same(root,Environment.CurrentDirectory))return 3;
+        if(mode=="independent" && name=="B" && args is ["--resume",var local])
+        {
+            File.WriteAllText(Path.Combine(root,"local-resume"),local);
+            for(int i=0;i<120 && !File.Exists(Path.Combine(root,"finish-local"));i++)Thread.Sleep(100);
+            return 0;
+        }
         if(mode=="independent" && args.Length==0)
         {
             File.WriteAllText(Path.Combine(root,"ready"),"");

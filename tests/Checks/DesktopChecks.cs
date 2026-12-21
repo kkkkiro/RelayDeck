@@ -257,6 +257,17 @@ internal static class DesktopChecks
         check(File.ReadAllText(Transcript(a))=="first turn\nsecond turn\n" && sync.Sync(targets).Shared==1 &&
             File.ReadAllText(Transcript(c))==File.ReadAllText(Transcript(a)) && sync.Sync(targets,false).Pending==0,
             "each account keeps the same transcript through subsequent switches");
+        var own=new Profile("B",b.Config);
+        var settings=new Preferences{Profiles=[own],Folder=root,Share=false};
+        check(!Conversation.AccountOnly(settings,own,new FileInfo(Transcript(b))),
+            "an existing Desktop hard link must not appear in the account-only terminal picker");
+        var sender=new Profile("A",a.Config);
+        settings.Profiles.Add(sender);
+        settings.SetMerge(sender,true,true);
+        check(!settings.CanShareFile(sender,Transcript(a)),
+            "an excluded account's Desktop history cannot be reattached through another profile's project directory");
+        settings.SetMerge(own,true,true);
+        check(settings.CanShareFile(sender,Transcript(a)),"the attachment becomes available once both profiles join");
         var other=Directory.CreateDirectory(Path.Combine(a.Config,"projects","other-project"));
         File.WriteAllText(Path.Combine(other.FullName,id+".jsonl"),"unrelated project");
         check(sync.Sync(targets).Shared==1 && !Directory.Exists(Path.Combine(b.Config,"projects","other-project")),
@@ -265,6 +276,73 @@ internal static class DesktopChecks
         File.WriteAllText(Transcript(c),"different history");
         check(sync.Sync(targets).Errors>0 && File.ReadAllText(Transcript(c))=="different history" &&
             File.ReadAllText(Transcript(a))=="first turn\nsecond turn\n","refuse divergent transcript files without overwriting either");
+    }
+    static void CheckSessionModes(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var a=targets[0];var b=targets[1];var c=targets[2];
+        string Add(DesktopProfile profile)
+        {
+            string name="local_"+Guid.NewGuid();
+            File.WriteAllText(Path.Combine(profile.Cards,name+".json"),JsonSerializer.Serialize(
+                new{sessionId=name,cliSessionId=Guid.NewGuid(),cwd=root,createdAt=1,lastActivityAt=11}));
+            return name+".json";
+        }
+        string first=Add(a),second=Add(b),legacy=Add(c);
+        File.Copy(Path.Combine(c.Cards,legacy),Path.Combine(a.Cards,legacy));
+        var sync=new DesktopSessions(root);
+        check(sync.Sync(targets,false).Pending==5 && !File.Exists(Path.Combine(root,"DesktopSessionOrigins.json")),
+            "a dry run must not initialize session ownership");
+        check(sync.Sync(targets).Shared==3,"merge the two accounts' own histories and the older shared history");
+        var all=targets.SelectMany(p=>Directory.GetFiles(p.Cards,"local_*.json")).ToDictionary(f=>f,File.ReadAllText);
+        using(var locked=File.Open(Path.Combine(b.Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+        {
+            bool blocked=false;
+            try {sync.UseAccount(targets,b);}catch(IOException){blocked=true;}
+            check(blocked && all.Keys.All(File.Exists),"an open profile cannot change its session view");
+        }
+        foreach(var profile in targets)
+        {
+            new DesktopSessions(root).UseAccount(targets,profile);
+            new DesktopSessions(root).UseAccount(targets,profile);
+        }
+        check(Directory.GetFiles(a.Cards,"local_*.json").Single()==Path.Combine(a.Cards,first) &&
+              Directory.GetFiles(b.Cards,"local_*.json").Single()==Path.Combine(b.Cards,second) &&
+              Directory.GetFiles(c.Cards,"local_*.json").Length==0,
+              "keep each creator's own sessions, never guess a creator for legacy merged copies");
+        check(new DesktopSessions(root).Sync(targets,false).Pending==7 && !File.Exists(Path.Combine(a.Cards,legacy)),
+            "checking the merged view does not restore a hidden sidebar card");
+        using(var locked=File.Open(Path.Combine(b.Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets).Pending==2 && !File.Exists(Path.Combine(b.Cards,legacy)),
+                "restoring a merged view waits for the open profile");
+        check(new DesktopSessions(root).Sync(targets).Shared==3 && all.All(pair=>File.ReadAllText(pair.Key)==pair.Value) &&
+              sync.Sync(targets).Written==0,"merge again after restart without changing any original records");
+        var local=Add(b);
+        var subset=sync.Sync([a,c],separate:[b]);
+        check(subset.Errors==0 && subset.Shared==1 && !File.Exists(Path.Combine(c.Cards,second)) &&
+            !File.Exists(Path.Combine(a.Cards,second)) && !File.Exists(Path.Combine(c.Cards,legacy)) &&
+            !File.Exists(Path.Combine(a.Cards,local)) && File.Exists(Path.Combine(b.Cards,local)) &&
+            File.Exists(Path.Combine(b.Cards,first)) && File.Exists(Path.Combine(c.Cards,first)),
+            "A and C share only their own sessions, leaving B's files untouched and hiding its previously imported copies");
+        sync.UseAccount(targets,b);
+        check(File.Exists(Path.Combine(b.Cards,second)) && !File.Exists(Path.Combine(b.Cards,first)) &&
+            sync.Sync([a,c],false,separate:[b]).Pending==0,"B's own view and the A/C group remain separate across repeated checks");
+        File.Delete(Path.Combine(b.Cards,local));
+        check(sync.Sync(targets).Shared==3 && all.All(pair=>File.ReadAllText(pair.Key)==pair.Value),
+            "rejoining B restores the three-account group");
+        sync.UseAccount(targets,c);
+        sync.UseAccount(targets,b);
+        var marker=Path.Combine(b.Cards,"deleted_"+legacy[6..^5]);
+        File.WriteAllText(marker,"1");
+        check(sync.Sync(targets).Total==2 && !File.Exists(Path.Combine(b.Cards,legacy)) &&
+            File.ReadAllText(Path.Combine(c.Cards,legacy))==all[Path.Combine(c.Cards,legacy)],
+            "a deletion marker blocks its own restoration without stranding another account's card");
+        File.Delete(marker);
+        sync.UseAccount(targets,c);
+        File.WriteAllText(Path.Combine(c.Cards,first),all[Path.Combine(c.Cards,first)]);
+        check(sync.Sync(targets).Errors==1 && File.ReadAllText(Path.Combine(c.Cards,first))==all[Path.Combine(c.Cards,first)],
+            "never overwrite a recreated card while restoring a hidden one");
     }
     static void CheckSwitchOwners(Action<bool,string> check)
     {
@@ -292,6 +370,7 @@ internal static class DesktopChecks
         var targets=Setup(root,profiles);
         CheckEnvironment(check,targets);
         CheckSwitchOwners(check);
+        CheckSessionModes(check,Path.Combine(root,"modes"));
         var a=targets[0];var b=targets[1];var c=targets[2];
         const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
         var second=main+" \"--user-data-dir="+b.Data+"\"";

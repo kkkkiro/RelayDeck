@@ -2,15 +2,19 @@ namespace RelayDeck;
 
 public partial class MainWindow
 {
+    const string AccountDesktopHint="각 계정의 대화만 표시합니다. 실행 버튼 아래에서 세션을 합칠 계정을 선택하세요.";
     Task? desktopTask;
     bool Syncing=>desktopTask is {IsCompleted:false};
     DateTimeOffset nextDesktop;
     string desktopStatus="";
     Profile[] matchedProfiles=[];
-    bool? sharingDesktop;
+    Profile[]? matchedMembers;
     bool switchingDesktop;
-    bool DesktopSharing=>settings.DesktopShare??settings.Share;
-    bool MatchesCurrent()=>sharingDesktop==DesktopSharing && matchedProfiles.SequenceEqual(settings.Profiles);
+    Profile[] DesktopMembers()=>settings.Profiles.Where(settings.MergeDesktop).ToArray();
+    bool MatchesCurrent()=>matchedMembers!=null && matchedMembers.SequenceEqual(DesktopMembers()) &&
+        matchedProfiles.SequenceEqual(settings.Profiles);
+    static DesktopProfile[] Participants(IEnumerable<DesktopProfile> all,Profile[] members)=>
+        all.Where(d=>members.Any(p=>Preferences.Same(p.Directory,d.Config))).ToArray();
     List<DesktopProfile> FindDesktops(Profile[] profiles,bool requireCards=true)=>DesktopProfile.Find(profiles,
         testRoot==null ? null : Path.Combine(testRoot,"Desktop"),
         testRoot==null ? null : Path.Combine(testRoot,"DesktopProfiles"),requireCards);
@@ -23,30 +27,32 @@ public partial class MainWindow
 
     async Task RefreshDesktop()
     {
-        Sharing.IsEnabled=false;
+        EnableSessionModes(false);
         try
         {
             do
             {
                 var profiles=settings.Profiles.ToArray();
-                bool share=DesktopSharing;
+                var members=DesktopMembers();
                 try
                 {
                     var (matches,result)=await Task.Run(()=>
                     {
-                        var list=FindDesktops(profiles);
+                        var list=FindDesktops(profiles).DistinctBy(d=>d.Data,StringComparer.OrdinalIgnoreCase).ToArray();
+                        var joined=Participants(list,members);
                         // Check the underlying files once at launch, not on every sidebar poll.
-                        return (list,share ? desktopSessions.Sync(list,token:closed.Token,includeTranscripts:false) : default);
+                        return (list,list.Length==profiles.Length && joined.Length>0 ?
+                            desktopSessions.Sync(joined,token:closed.Token,includeTranscripts:false,separate:list.Except(joined).ToArray()) : default);
                     });
                     if(closed.IsCancellationRequested)return;
-                    int count=matches.DistinctBy(d=>d.Data,StringComparer.OrdinalIgnoreCase).Count();
-                    desktopStatus=!share ? "Desktop Code 세션 동기화 꺼짐" :
+                    int count=matches.Length;
+                    desktopStatus=members.Length==0 ? AccountDesktopHint :
                         count!=profiles.Length ? $"Desktop 연결 {count}/{profiles.Length}개 · 계정과 조직을 확인하세요." :
                         result.Conflicts>0 ? $"Desktop Code 세션 {result.Conflicts:N0}개에서 대화 기록 충돌" :
                         result.Errors>0 ? $"Desktop Code 세션 {result.Errors:N0}개 확인 필요" :
                         result.Pending>0 ? $"Desktop 종료 후 동기화 · {result.Pending:N0}건 대기" :
-                        count<2 ? "Desktop 프로필을 2개 이상 연결하면 목록이 공유됩니다." :
-                        $"Desktop Code · 세션 {result.Shared:N0}개 공유 중";
+                        members.Length<2 ? "계정 두 개 이상에서 ‘합치기’를 선택하면 Code 세션이 공유됩니다." :
+                        $"‘합치기’ 계정끼리 Code 세션 {result.Shared:N0}개 공유 중 · 열린 창은 다음 실행부터 적용됩니다.";
                 }
                 catch(OperationCanceledException) when(closed.IsCancellationRequested){return;}
                 catch(Exception)
@@ -54,15 +60,14 @@ public partial class MainWindow
                     desktopStatus="Desktop 프로필과 세션 폴더 접근 권한을 확인하세요.";
                 }
                 matchedProfiles=profiles;
-                sharingDesktop=share;
+                matchedMembers=members;
                 nextDesktop=Now.AddSeconds(15);
                 if(settings.TerminalMode)return;
-                Sharing.ToolTip=desktopStatus+"\n열려 있는 Desktop 프로필은 완전히 종료된 뒤 반영됩니다.";
                 SessionHint.Text=desktopStatus;
             }
             while(!closed.IsCancellationRequested && !MatchesCurrent());
         }
-        finally {Sharing.IsEnabled=!opening;}
+        finally {EnableSessionModes(!opening);}
     }
 
     async Task OpenDesktop(AccountRow row,bool keepOpen=false)
@@ -76,7 +81,8 @@ public partial class MainWindow
             if(closed.IsCancellationRequested || !accounts.Contains(row))return;
             var token=closed.Token;
             var profiles=settings.Profiles.ToArray();
-            bool share=DesktopSharing;
+            var members=DesktopMembers();
+            bool share=members.Contains(row.Profile);
             SessionHint.Text="Desktop 계정 확인 중…";
             var matches=await Task.Run(()=>FindDesktops(profiles),token);
             var desktop=matches.SingleOrDefault(d=>Preferences.Same(d.Config,row.Profile.Directory));
@@ -97,9 +103,9 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 if(keepOpen && desktop.Open)
                     throw new InvalidOperationException("선택한 계정의 Claude Desktop이 이미 열려 있습니다. 기존 창을 유지합니다.");
-                if(row.Who!=user || !profiles.SequenceEqual(settings.Profiles) || DesktopSharing!=share ||
+                if(row.Who!=user || !profiles.SequenceEqual(settings.Profiles) || !members.SequenceEqual(DesktopMembers()) ||
                     !targets.All(d=>d.Matches() && d.Ordinary()))
-                    throw new InvalidOperationException("계정 또는 공유 설정이 변경되어 전환을 중단했습니다.");
+                    throw new InvalidOperationException("계정 또는 세션 모드가 변경되어 전환을 중단했습니다.");
             }
             Validate();
             if(!keepOpen && targets.Any(d=>d.Open))
@@ -124,15 +130,17 @@ public partial class MainWindow
             if(!keepOpen && targets.Any(d=>d.Open))throw new InvalidOperationException("기존 Desktop이 열려 있어 전환을 중단했습니다.");
             if(share)
             {
-                SessionHint.Text=keepOpen ? "선택한 계정에 저장된 Code 세션 반영 중…" : "Desktop Code 전체 세션 동기화 중…";
+                SessionHint.Text=keepOpen ? "선택한 계정에 저장된 Code 세션 반영 중…" : "참여 계정의 Code 세션 동기화 중…";
                 var result=await Task.Run(()=>
                 {
                     // Re-read and verify persisted records before launch. Open profiles remain read-only.
                     var sync=new DesktopSessions(storageRoot);
+                    var joined=Participants(targets,members);
+                    var separate=targets.Except(joined).ToArray();
                     var destination=keepOpen ? desktop : null;
-                    var written=sync.Sync(targets,token:token,destination:destination);
+                    var written=sync.Sync(joined,token:token,destination:destination,separate:separate);
                     if(written.Errors!=0 || written.Pending!=0)return written;
-                    return sync.Sync(targets,false,token,destination);
+                    return sync.Sync(joined,false,token,destination,separate:separate);
                 },token);
                 if(result.Conflicts!=0)
                     throw new InvalidOperationException($"세션 {result.Conflicts:N0}개에서 이전 대화와 새 대화의 연결을 확인할 수 없습니다. 해당 기록을 덮어쓰지 않고 계정 전환을 중단했습니다.");
@@ -140,6 +148,11 @@ public partial class MainWindow
                     throw new InvalidOperationException($"세션 동기화가 끝나지 않아 계정 전환을 중단했습니다.\n완료 {result.Shared:N0}/{result.Total:N0}개 · 대기 {result.Pending:N0}건 · 오류 {result.Errors:N0}건");
                 desktopStatus=keepOpen ? $"{row.Profile.Label} · 저장된 세션 {result.Shared:N0}개 반영 완료" :
                     $"Desktop Code · 세션 {result.Shared:N0}개 공유 중";
+            }
+            else
+            {
+                SessionHint.Text=row.Profile.Label+" 계정의 Code 세션 확인 중…";
+                await Task.Run(()=>new DesktopSessions(storageRoot).UseAccount(targets,desktop,token),token);
             }
             Validate();
             if(!keepOpen && targets.Any(d=>d.Open))throw new InvalidOperationException("다른 Desktop이 다시 열려 전환을 중단했습니다.");

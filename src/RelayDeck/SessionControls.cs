@@ -6,12 +6,31 @@ namespace RelayDeck;
 
 internal sealed partial class Dialog
 {
+    public static FileInfo? PickAccountSession(MainWindow owner,Preferences settings,Profile profile)
+    {
+        var d=new Dialog(owner,"계정별 세션 이어가기","이어서 실행");
+        d.body.Children.Add(Caption(profile.Label));
+        d.body.Children.Add(Info(settings.Folder));
+        d.body.Children.Add(Info("이 계정에만 저장된 최근 대화입니다. 다른 터미널에서 사용 중인 대화는 먼저 /exit로 종료하세요."));
+        var files=Conversation.Recent(profile.Directory,settings.Folder,f=>Conversation.AccountOnly(settings,profile,f));
+        var recent=new ListBox {Margin=new Thickness(0,12,0,0),MaxHeight=280};
+        foreach(var file in files)
+            recent.Items.Add(new ListBoxItem {Content=file.LastWriteTime.ToString("yyyy-MM-dd  HH:mm:ss")+"     "+file.Name[..8],
+                ToolTip=file.FullName,Padding=new Thickness(8,6,8,6)});
+        if(files.Count==0)d.body.Children.Add(Info("이 폴더에서 이어갈 대화가 없습니다. ‘실행’으로 새 대화를 시작하세요."));
+        else {d.body.Children.Add(recent);recent.SelectedIndex=0;}
+        d.accept.IsEnabled=files.Count!=0;
+        d.accept.Click+=(_,_)=>{if(recent.SelectedIndex>=0)d.DialogResult=true;};
+        return d.ShowDialog()==true ? files[recent.SelectedIndex] : null;
+    }
+
     public static Conversation? Attach(MainWindow owner,Preferences settings)
     {
         var d=new Dialog(owner,"기존 세션 연결","이 대화 연결");
         d.body.Children.Add(Info("먼저 원래 터미널에서 /exit로 종료하세요. 연결한 대화는 다음에 실행하는 계정의 Claude Code가 원본에 이어서 기록합니다."));
         d.body.Children.Add(Caption("대화를 시작한 계정"));
-        var account=new ComboBox { Height=34,Padding=new Thickness(8,5,8,5), ItemsSource=settings.Profiles,DisplayMemberPath="Label" };
+        var members=settings.Profiles.Where(settings.MergeTerminal).ToArray();
+        var account=new ComboBox { Height=34,Padding=new Thickness(8,5,8,5), ItemsSource=members,DisplayMemberPath="Label" };
         d.body.Children.Add(account);
         d.body.Children.Add(Caption("작업 폴더의 최근 세션"));
         var recent=new ComboBox { Height=34,Padding=new Thickness(8,5,8,5) };
@@ -32,7 +51,8 @@ internal sealed partial class Dialog
             files=[];
             if(account.SelectedItem is Profile p)
             {
-                try{files=Conversation.Recent(p.Directory,settings.Folder);}catch(IOException){}catch(UnauthorizedAccessException){}
+                try{files=Conversation.Recent(p.Directory,settings.Folder,f=>settings.CanShareFile(p,f.FullName));}
+                catch(IOException){}catch(UnauthorizedAccessException){}
                 recent.Items.Add(files.Count==0 ? "일치하는 대화 없음 · ID 또는 파일로 연결" : "최근 저장 시각과 ID로 선택");
                 foreach(var file in files)recent.Items.Add(file.LastWriteTime.ToString("yyyy-MM-dd  HH:mm:ss")+"     "+file.Name[..8]);
                 recent.SelectedIndex=0;
@@ -41,7 +61,7 @@ internal sealed partial class Dialog
         recent.SelectionChanged+=(_,_)=>{
             if(recent.SelectedIndex>0 && recent.SelectedIndex<=files.Count)path.Text=files[recent.SelectedIndex-1].FullName;
         };
-        if(settings.Profiles.Count>0)account.SelectedIndex=0;
+        if(members.Length>0)account.SelectedIndex=0;
         browse.Click+=(_,_)=>{
             var dlg=new OpenFileDialog { Title="Claude Code 대화 기록 선택",Filter="Claude Code 세션 (*.jsonl)|*.jsonl",CheckFileExists=true };
             if(account.SelectedItem is Profile p)
@@ -70,6 +90,10 @@ internal sealed partial class Dialog
                     {d.problem.Text="정확한 세션 ID나 원본 파일을 선택하세요.";return;}
                     file=Path.GetFullPath(input);
                 }
+                if(!settings.CanShareFile(p,file))
+                {d.problem.Text="‘계정별’ 계정과 연결되지 않은 참여 계정의 projects 파일을 선택하세요.";return;}
+                if(settings.Independent.Any(t=>t.ResumedId==id && t.Running()))
+                {d.problem.Text="계정별 세션에서 /exit로 먼저 종료하세요.";return;}
                 var existing=settings.Conversations.FirstOrDefault(s=>s.Id==id);
                 if(existing!=null)
                 {
@@ -111,7 +135,7 @@ public partial class MainWindow
         foreach(var row in accounts)
         {
             bool running=active.Contains(row.Profile.Directory);
-            bool selected=string.Equals(owner,row.Profile.Directory,StringComparison.OrdinalIgnoreCase);
+            bool selected=settings.MergeTerminal(row.Profile) && string.Equals(owner,row.Profile.Directory,StringComparison.OrdinalIgnoreCase);
             if(row.RunningInMode!=running || row.OwnsSession!=selected)changed=true;
             row.RunningInMode=running;
             row.OwnsSession=selected;
@@ -168,21 +192,29 @@ public partial class MainWindow
         ActionTitle.Text=terminal ? "터미널" : "Desktop";
         SharingHelp.Topic=terminal ? "TerminalShare" : "Share";
         LaunchHelp.Topic=terminal ? "TerminalLaunch" : "Launch";
-        Sharing.ToolTip=ScreenHelp.Topics[SharingHelp.Topic].Explanation;
-        Settings.ToolTip=terminal ? "한도 표시, 자동 계정 전환, 새로고침 및 실행 파일 설정" : "한도 표시, 새로고침 및 실행 파일 설정";
+        var members=accounts.Where(r=>settings.Merges(r.Profile,terminal)).ToArray();
+        bool merge=members.Length>0;
+        SessionSummary.Text=$"세션 합치기 {members.Length}  ·  계정별 {accounts.Count-members.Length}";
+        SessionSummary.ToolTip=merge ? "합치기 참여 계정\n"+string.Join("\n",members.Select(r=>r.Profile.Label)) :
+            "각 계정의 실행 버튼 아래에서 세션 모드를 선택하세요.";
+        Settings.ToolTip=terminal && merge ? "한도 표시, 자동 계정 전환, 새로고침 및 실행 파일 설정" : "한도 표시, 새로고침 및 실행 파일 설정";
         var current=terminal ? settings.Current() : null;
-        bool running=current!=null && (current.Running() || InTransfer(current));
-        Sharing.IsChecked=terminal ? settings.Share : DesktopSharing;
-        Sharing.IsEnabled=!opening && (terminal || !Syncing);
+        bool running=current!=null && (current.Running() || InTransfer(current) ||
+            settings.Independent.Any(t=>t.ResumedId==current.Id && t.Running()));
+        EnableSessionModes(!opening && (terminal || !Syncing));
         ChooseFolder.IsEnabled=!opening;
-        ConnectSession.IsEnabled=!opening && accounts.Count!=0;
-        SessionList.IsEnabled=!opening && settings.Share && settings.Folder.Length>0;
+        ConnectSession.Visibility=terminal && merge ? Visibility.Visible : Visibility.Collapsed;
+        ConnectSession.IsEnabled=terminal && merge && !opening && accounts.Count!=0;
+        SessionList.IsEnabled=terminal && merge && !opening && settings.Folder.Length>0;
         SessionList.Items.Clear();
-        SessionList.Items.Add(new ComboBoxItem {Content=settings.Share ? "＋  새 공유 대화 시작" : "계정별 새 대화"});
-        SessionList.SelectedIndex=0;
-        if(terminal && settings.Folder.Length>0)
+        if(terminal && merge)
         {
-            foreach(var s in settings.Conversations.Where(s=>Preferences.Same(settings.Folder,s.Folder)).OrderByDescending(s=>s.Created))
+            SessionList.Items.Add(new ComboBoxItem {Content="＋  새 공유 대화 시작"});
+            SessionList.SelectedIndex=0;
+        }
+        if(terminal && merge && settings.Folder.Length>0)
+        {
+            foreach(var s in settings.Conversations.Where(s=>Preferences.Same(settings.Folder,s.Folder) && settings.CanShare(s)).OrderByDescending(s=>s.Created))
             {
                 var item=new ComboBoxItem { Content=s.Created.LocalDateTime.ToString("MM'/'dd  HH:mm")+"    ·    "+s.Short,Tag=s,
                     ToolTip="세션 "+s.Id+"\n"+(s.FileName=="" ? s.Origin : s.FileName) };
@@ -193,18 +225,21 @@ public partial class MainWindow
         SessionList.ToolTip=current==null?"실행할 계정을 선택하면 새 대화가 시작됩니다.":"세션 "+current.Id+"\n"+current.FileName;
         var source=settings.Profiles.FirstOrDefault(p=>p.Directory==(running ? current?.RunningProfile : current?.Origin))?.Label;
         string label=source==null ? "" : (source.Length>12 ? source[..11]+"…" : source)+" ";
-        SessionHint.Text=!terminal ? (!DesktopSharing ? "Desktop Code 세션 동기화 꺼짐" :
-            desktopStatus!="" ? desktopStatus : "Claude Desktop의 Code 탭에 저장된 대화를 계정 간에 공유합니다.") :
-            !settings.Share ? "각 계정에서 독립적인 새 대화를 시작합니다." :
+        SessionHint.Text=!terminal ? (!merge ? AccountDesktopHint :
+            MatchesCurrent() && desktopStatus!="" ? desktopStatus : "실행 버튼 아래에서 ‘합치기’를 선택한 계정끼리 Code 세션을 공유합니다.") :
+            !merge ? "‘실행’으로 새 대화를 시작하거나 계정의 ••• 메뉴에서 이전 세션을 이어가세요." :
             running ? label+"터미널 사용 중 · 전환하려면 /exit로 종료하세요." :
-            current==null ? "다른 계정에서도 이 대화를 이어갈 수 있습니다." :
-            label+"대화가 선택한 계정에 전달됩니다.";
+            current==null ? "‘합치기’를 선택한 계정끼리 대화를 이어갑니다." :
+            label+"대화는 ‘합치기’ 계정에서만 이어갈 수 있습니다.";
         SessionHint.Foreground=Ui.Brush(running?"#984C13":"#3D5176");
         foreach(var row in accounts)
         {
             row.TerminalMode=terminal;
-            row.SessionBusy=opening || running;
-            row.Resume=current!=null;
+            bool joined=settings.Merges(row.Profile,terminal);
+            row.MergeSessions.IsChecked=joined;
+            row.AccountSessions.IsChecked=!joined;
+            row.SessionBusy=opening || (joined && running);
+            row.Resume=joined && current!=null;
         }
         UpdateActivity();
         binding=false;
@@ -212,20 +247,29 @@ public partial class MainWindow
         UpdateRelay();
         Repaint();
     }
-    void ShareClick(object sender,RoutedEventArgs e)
+    void EnableSessionModes(bool enabled)
     {
-        if(settings.TerminalMode)
-        {
-            settings.Share=Sharing.IsChecked==true;
-            if(!settings.Share) { DisarmAll();relayMessage=""; }
-        }
-        else settings.DesktopShare=Sharing.IsChecked==true;
+        foreach(var row in accounts)row.MergeSessions.IsEnabled=row.AccountSessions.IsEnabled=enabled;
+    }
+    void StopExcludedWatches()
+    {
+        foreach(var watch in watches.Values.Where(w=>!settings.Profiles.Contains(w.Profile) ||
+            !settings.MergeTerminal(w.Profile) || !settings.CanShare(w.Session)).ToArray())Disarm(watch.Session.Id);
+        CancelTransfers();
+        relayMessage="";
+    }
+    void SetSessionMode(AccountRow row,bool merge)
+    {
+        if(!row.MergeSessions.IsEnabled || !accounts.Contains(row) || merge==settings.Merges(row.Profile,settings.TerminalMode))return;
+        settings.SetMerge(row.Profile,settings.TerminalMode,merge);
+        if(settings.TerminalMode && !merge)StopExcludedWatches();
         Save();
         Sessions();
+        Fit(false);
     }
     void SessionChanged(object sender,SelectionChangedEventArgs e)
     {
-        if(binding || !IsLoaded || settings.Folder.Length==0) return;
+        if(binding || !IsLoaded || !settings.TerminalMode || !settings.Profiles.Any(settings.MergeTerminal) || settings.Folder.Length==0) return;
         var s=(SessionList.SelectedItem as ComboBoxItem)?.Tag as Conversation;
         if(s==null) settings.Selected.Remove(settings.Folder);
         else settings.Selected[settings.Folder]=s.Id;
@@ -234,13 +278,13 @@ public partial class MainWindow
     }
     void ConnectClick(object sender,RoutedEventArgs e)
     {
+        if(!settings.TerminalMode || !settings.Profiles.Any(settings.MergeTerminal) || opening)return;
         if(!Directory.Exists(settings.Folder) && !Pick())return;
         var s=Dialog.Attach(this,settings);
         if(s==null)return;
         settings.Conversations.RemoveAll(other=>other.Id==s.Id);
         settings.Conversations.Add(s);
         settings.Selected[settings.Folder]=s.Id;
-        settings.Share=true;
         Save();
         Sessions();
     }
@@ -269,30 +313,34 @@ public partial class MainWindow
             catch(IOException){} catch(UnauthorizedAccessException){}
         }
         if(changed) {Save();Sessions();}
-        if(!settings.TerminalMode && (!MatchesCurrent() || (DesktopSharing && Now>=nextDesktop)))_=SyncDesktop();
+        if(!settings.TerminalMode && (!MatchesCurrent() || (settings.Profiles.Any(settings.MergeDesktop) && Now>=nextDesktop)))_=SyncDesktop();
         _=ScanActivity();
     }
-    void StartTerminal(AccountRow row)
+    void StartTerminal(AccountRow row,FileInfo? local)
     {
-        var existing=settings.Current();
-        if(existing!=null && InTransfer(existing))throw new InvalidOperationException("자동 전환이 진행 중입니다.");
-        Conversation? session=null;
-        string[] args=[];
-        if(settings.Share)
+        if(!settings.MergeTerminal(row.Profile))
         {
-            session=existing ?? new Conversation {Origin=row.Profile.Directory,Folder=settings.Folder};
-            args=session.Arguments(existing==null);
-        }
-        if(session==null)
-        {
-            using var independent=cli!.Open(row.Profile,settings.Folder,args);
+            string[] args=[];
             var terminal=new RunningTerminal();
+            if(local!=null)
+            {
+                if(!Conversation.AccountOnly(settings,row.Profile,local) || !Conversation.HasMessages(local.FullName))
+                    throw new InvalidDataException("이 계정에서 이어갈 수 있는 대화인지 확인하세요.");
+                terminal.ResumedId=Guid.Parse(Path.GetFileNameWithoutExtension(local.Name));
+                args=["--resume",local.FullName];
+            }
+            using var independent=cli!.Open(row.Profile,settings.Folder,args);
             terminal.Track(independent,row.Profile);
             settings.Independent.Add(terminal);
             Save();
             return;
         }
-        StartShared(session,row.Profile,row.Who!,args,null);
+        var existing=settings.Current();
+        if(existing!=null && settings.Independent.Any(t=>t.ResumedId==existing.Id && t.Running()))
+            throw new InvalidOperationException("계정별 세션에서 /exit로 먼저 종료하세요.");
+        if(existing!=null && InTransfer(existing))throw new InvalidOperationException("자동 전환이 진행 중입니다.");
+        var session=existing ?? new Conversation {Origin=row.Profile.Directory,Folder=settings.Folder};
+        StartShared(session,row.Profile,row.Who!,session.Arguments(existing==null),null);
         if(existing==null)settings.Conversations.Add(session);
         settings.Selected[settings.Folder]=session.Id;
         Save();
