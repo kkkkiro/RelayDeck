@@ -267,7 +267,7 @@ internal static class RelaySmoke
                             Directory.CreateDirectory(Path.GetDirectoryName(History(0))!);
                             File.WriteAllText(History(0),"saved");
                             File.WriteAllText(Path.Combine(targets[0].Cards,saved+".json"),JsonSerializer.Serialize(
-                                new{sessionId=saved,cliSessionId=transcript,cwd=root}));
+                                new{sessionId=saved,cliSessionId=transcript,cwd=root,permissionMode="auto",autoChosenInApp=true}));
                             var earlier="local_"+Guid.NewGuid();
                             File.WriteAllText(Path.Combine(targets[1].Cards,earlier+".json"),JsonSerializer.Serialize(
                                 new{sessionId=earlier,cliSessionId=Guid.NewGuid(),cwd=root}));
@@ -276,11 +276,13 @@ internal static class RelaySmoke
                             if(!item.IsEnabled)throw new Exception("keep-open action disabled for B");
                             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                             await Wait(()=>targets[1].Open && rows[1].RunningInMode && !rows[1].Launching);
+                            using var copied=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(targets[1].Cards,saved+".json")));
                             if(first.HasExited || !targets[0].Open || !rows[0].RunningInMode || rows[2].RunningInMode ||
                                 File.Exists(Path.Combine(targets[0].Cards,earlier+".json")) || !File.Exists(History(1)) ||
-                                !File.ReadAllText(Path.Combine(targets[1].Cards,saved+".json")).Contains(transcript.ToString()))
-                                throw new Exception("A must stay open and unchanged, B must have the same saved transcript");
-                            File.WriteAllText(report,"A stayed open, B received the saved session before launch, both Desktop owners highlighted\nPASS\n");
+                                copied.RootElement.GetProperty("cliSessionId").GetGuid()!=transcript ||
+                                copied.RootElement.Str("permissionMode")!="auto" || !copied.RootElement.GetProperty("autoChosenInApp").GetBoolean())
+                                throw new Exception("A must stay open and unchanged, B must have the same saved transcript and Auto selection");
+                            File.WriteAllText(report,"A stayed open, B received the saved Auto session before launch, both Desktop owners highlighted\nPASS\n");
                         }
                         finally {File.WriteAllText(Path.Combine(root,"finish-keep"),"");}
                         app.Shutdown(0);return;
