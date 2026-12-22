@@ -71,6 +71,8 @@ internal sealed class AccountRow : Border
     public bool Resume { get; set; }
     public bool NoCli { get; set; }
     public bool Duplicate { get; set; }
+    internal bool Recommended {get;set;}
+    internal string? Forecast {get;set;}
     readonly StackPanel identity = new();
     readonly Grid columns = new();
     readonly Border indicator = new() { Width=4, Background=Ui.Brush("#119879"), CornerRadius=new CornerRadius(2),
@@ -309,6 +311,13 @@ internal sealed class AccountRow : Border
         status.ToolTip = Error ?? state;
         if (Error != null && Checked == null) { status.TextWrapping = TextWrapping.Wrap; status.MaxHeight = 38; }
         var footer=new DockPanel {Margin=new Thickness(0,4,0,0)};
+        if(Recommended && !Busy && !SigningIn && !stale)
+        {
+            var tag=Ui.Tag("추천","#254BC4","#E7EDFF");
+            tag.Margin=new Thickness(0,0,6,0);
+            tag.ToolTip="최근 15분 안에 조회한 계정 중 5시간·주간 잔여율의 최솟값이 가장 높습니다. 같으면 먼저 초기화될 계정을 추천합니다.";
+            footer.Children.Add(tag);
+        }
         if(RunningInMode)
         {
             var badge=Ui.Tag("● 실행 중","#07644E","#C9F2E4");
@@ -320,6 +329,12 @@ internal sealed class AccountRow : Border
         }
         footer.Children.Add(status);
         identity.Children.Add(footer);
+        if(!stale && !Busy && !SigningIn && Forecast is {} estimate)
+        {
+            var trend=Ui.Text(estimate,12,"#395180");
+            trend.ToolTip=estimate+"\n최근 1시간 안에 관측된 사용 속도를 기준으로 추정합니다.";
+            identity.Children.Add(trend);
+        }
         for (int i=0; i<3; i++)
         {
             var g = gauges[i];

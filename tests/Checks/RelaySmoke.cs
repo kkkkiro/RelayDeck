@@ -11,6 +11,9 @@ using System.Windows.Media.Imaging;
 internal static class RelaySmoke
 {
     [DllImport("kernel32.dll")] static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] static extern nint GetConsoleWindow();
+    [DllImport("kernel32.dll")] static extern uint GetConsoleProcessList([Out] uint[] ids,uint size);
+    [DllImport("user32.dll")] static extern bool ShowWindow(nint window,int command);
     static Identity Login(string name)=>new(name+"@example.org","max","test");
     static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
     {
@@ -20,7 +23,7 @@ internal static class RelaySmoke
     }
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -42,7 +45,7 @@ internal static class RelaySmoke
         var app=new Application();
         if(mode=="reset-batch")return ResetWebChecks.Batch(app,opts,root,report);
         if(mode is "settings" or "rename" or "help" or "grants")return SettingsTest(app,opts,report,mode);
-        if(mode is "desktop" or "desktop-switch" or "desktop-keep")return DesktopTest(app,opts,root,report,mode);
+        if(mode.StartsWith("desktop"))return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
         window.Loaded+=async (_,_)=>{
             string last="";
@@ -56,6 +59,8 @@ internal static class RelaySmoke
                 for(int i=0;i<300;i++)
                 {
                     await Task.Delay(100);
+                    if(File.Exists(Path.Combine(root,"mock-error")))
+                        throw new Exception(File.ReadAllText(Path.Combine(root,"mock-error")));
                     string text=window.RelayText.Text;
                     if(text!=last){File.AppendAllText(report,text+"\n");last=text;}
                     if(!opened && rows.All(r=>r.Who!=null && !r.Busy))
@@ -205,11 +210,104 @@ internal static class RelaySmoke
         finally {File.WriteAllText(Path.Combine(root,"finish-local"),"");}
     }
 
+    static async Task ManageTest(Application app,MainWindow window,DesktopProfile[] targets,string root)
+    {
+        string id="local_"+Guid.NewGuid();
+        string CardAt(int index)=>Path.Combine(targets[index].Cards,id+".json");
+        var transcript=Guid.NewGuid();
+        string Card(string permission,string title)=>JsonSerializer.Serialize(new {sessionId=id,
+            cliSessionId=transcript,cwd=root,createdAt=1,permissionMode=permission,title});
+        File.WriteAllText(CardAt(0),Card("auto","현재 세션"));
+        var batch=DateTime.UtcNow.AddDays(-1).ToString("yyyyMMdd-HHmmss")+"-1234abcd";
+        var dir=Directory.CreateDirectory(Path.Combine(root,"DesktopBackups",batch,targets[0].Account.ToString("N")));
+        File.WriteAllText(Path.Combine(dir.FullName,id+".json"),Card("default","이전 세션"));
+        var original=File.ReadAllText(CardAt(0));
+        if(!File.Exists(Path.Combine(root,"usage.json")) || !window.Rows.Children.Cast<AccountRow>().Single(r=>r.Recommended).Profile.Label.Equals("B"))
+            throw new Exception("mock CLI usage missing or recommendation not displayed");
+        async Task Drive()
+        {
+            await Task.Yield();
+            var dialog=app.Windows.OfType<SessionManagerWindow>().Single();
+            dialog.Opacity=0;
+            void Click(Button button)
+            {
+                if(!button.IsEnabled)throw new Exception("unexpectedly disabled "+button.Name);
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            void CapturePage(string name)
+            {
+                dialog.UpdateLayout();
+                var view=(FrameworkElement)VisualTreeHelper.GetChild(dialog,0);
+                var bitmap=new RenderTargetBitmap((int)view.ActualWidth,(int)view.ActualHeight,96,96,PixelFormats.Pbgra32);
+                bitmap.Render(view);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(bitmap));
+                using var file=File.Create(Path.Combine(root,name+".png"));
+                png.Save(file);
+            }
+            async Task Ready()
+            {
+                for(int n=0;n<150;n++){if(dialog.IsLoaded && dialog.Pages.IsEnabled && dialog.Summary.Text!="")return;await Task.Delay(100);}
+                throw new TimeoutException(dialog.Message.Text);
+            }
+            try
+            {
+                await Ready();
+                CapturePage("status");
+                if(!dialog.Summary.Text.Contains("대기 2건") || File.Exists(CardAt(1)) || File.Exists(CardAt(2)))
+                    throw new Exception("inspection unexpectedly applied changes "+dialog.Summary.Text);
+                Click(dialog.Retry);
+                await Ready();
+                if(File.Exists(CardAt(1))==File.Exists(CardAt(2)) || !dialog.Summary.Text.Contains("대기 1건"))
+                    throw new Exception("scoped retry failed "+dialog.Summary.Text);
+                dialog.Pages.SelectedIndex=1;
+                dialog.Search.Text="no-such-account";
+                if(dialog.Restore.IsEnabled)throw new Exception("invalid backup search");
+                dialog.Search.Text=id[6..];
+                if(!dialog.Preview.Text.Contains("이전 세션"))throw new Exception("wrong backup preview");
+                await dialog.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ContextIdle);
+                if(dialog.Backups.Columns.Any(c=>c.ActualWidth<72))throw new Exception("backup columns collapsed");
+                CapturePage("backup");
+                dialog.Confirm=_=>false;
+                Click(dialog.Restore);
+                if(File.ReadAllText(CardAt(0))!=original || dialog.Undo.IsEnabled)throw new Exception("cancel changed files");
+                dialog.Confirm=_=>true;
+                Click(dialog.Restore);
+                await Ready();
+                if(!File.ReadAllText(CardAt(0)).Contains("default"))throw new Exception("restore failed "+dialog.Message.Text);
+                Click(dialog.Undo);
+                await Ready();
+                if(File.ReadAllText(CardAt(0))!=original || !dialog.Log.Text.Contains("backup undo") ||
+                    !dialog.Log.Text.Contains("desktop retry") || dialog.Log.Text.Contains(id) || dialog.Log.Text.Contains(root))
+                    throw new Exception("undo or log safety failed");
+            }
+            finally {dialog.Close();}
+        }
+        var task=Drive();
+        window.SessionManager.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await task;
+        window.Close();
+        if(window.IsVisible || !window.IsLoaded)throw new Exception("window did not hide in tray");
+        string backgroundId="local_"+Guid.NewGuid();
+        File.WriteAllText(Path.Combine(targets[0].Cards,backgroundId+".json"),
+            JsonSerializer.Serialize(new {sessionId=backgroundId,cliSessionId=Guid.NewGuid(),cwd=root,permissionMode="auto"}));
+        var backgroundCopy=Path.Combine(targets[1].Cards,backgroundId+".json");
+        for(int n=0;n<210 && !File.Exists(backgroundCopy);n++)await Task.Delay(100);
+        if(!File.Exists(backgroundCopy) || window.IsVisible)throw new Exception("background sync while hidden");
+        if(!DashboardTray.TryShowExisting(window.TraySignal!))throw new Exception("tray activation event");
+        for(int i=0;i<30 && !window.IsVisible;i++)await Task.Delay(100);
+        if(!window.IsVisible)throw new Exception("tray activation did not restore dashboard");
+    }
+
     static int DesktopTest(Application app,Preferences opts,string root,string report,string mode)
     {
         opts.Folder="";
+        opts.KeepInTray=opts.LimitNotifications=mode=="desktop-manage";
+        var notices=new List<string>();
         var targets=DesktopChecks.Setup(root,opts.Profiles);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,
+            PostNotification=notices.Add,
+            TraySignal=mode=="desktop-manage" ? @"Local\RelayDeck_Check_"+Guid.NewGuid().ToString("N") : null,
             DesktopExecutable=Environment.ProcessPath!};
         app.DispatcherUnhandledException+=(_,e)=>{File.WriteAllText(report,e.Exception.ToString());e.Handled=true;app.Shutdown(1);};
         async Task Wait(Func<bool> check)
@@ -234,12 +332,43 @@ internal static class RelaySmoke
                 bool Ready()=>rows.All(r=>r.MergeSessions.IsEnabled);
                 await Wait(()=>rows.All(r=>r.Who!=null && !r.Busy) && Ready());
                 foreach(var p in opts.Profiles)File.Delete(Path.Combine(p.Directory,"auth-confirmed"));
-                if(mode is "desktop-switch" or "desktop-keep")
+                if(mode=="desktop-manage")
+                {
+                    await ManageTest(app,window,targets.ToArray(),root);
+                    if(notices.Count!=1 || !notices[0].Contains("A · 5시간 잔여 0%") || notices[0].Contains('@'))
+                        throw new Exception("mock notification delivery failed");
+                    File.WriteAllText(report,"Session status, isolated retry, cancel, restore, undo, diagnostics, limit notification, hidden sync and Windows tray activation\nPASS\n");
+                    app.Shutdown(0);return;
+                }
+                if(mode is "desktop-switch" or "desktop-keep" or "desktop-preflight")
                 {
                     Process Open(int index)=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!){
                         UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--mock-desktop",targets[index].Data,targets[index].Cards}
                     })!;
                     using var first=Open(0);
+                    if(mode=="desktop-preflight")
+                    {
+                        try
+                        {
+                            await Wait(()=>targets[0].Open && rows[0].RunningInMode && Ready());
+                            var id="local_"+Guid.NewGuid();
+                            string PathAt(int i)=>Path.Combine(targets[i].Cards,id+".json");
+                            string CardData()=>JsonSerializer.Serialize(new {sessionId=id,cliSessionId=Guid.NewGuid(),cwd=root,permissionMode="auto"});
+                            var a=CardData();
+                            var b=CardData();
+                            File.WriteAllText(PathAt(0),a);
+                            File.WriteAllText(PathAt(1),b);
+                            rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            await Wait(()=>!rows[1].Launching && DiagnosticsLog.Read(root).Contains("desktop conflict"));
+                            if(first.HasExited || !targets[0].Open || targets[1].Open || File.Exists(PathAt(2)) ||
+                                File.ReadAllText(PathAt(0))!=a || File.ReadAllText(PathAt(1))!=b ||
+                                !File.Exists(Path.Combine(targets[1].Config,"auth-confirmed")))
+                                throw new Exception("preflight must keep A alive and both conflicting sessions intact");
+                            File.WriteAllText(report,"Conflicting cards stopped the switch before closing the active Desktop\nPASS\n");
+                        }
+                        finally {File.WriteAllText(Path.Combine(root,"finish-keep"),"");}
+                        app.Shutdown(0);return;
+                    }
                     if(mode=="desktop-keep")
                     {
                         try
@@ -296,14 +425,14 @@ internal static class RelaySmoke
                     await Wait(()=>window.RunningLabel.Text.Length>0);
                     if(window.RunningLabel.Text!="● 실행 중   A, C" || !rows[0].RunningInMode || rows[1].RunningInMode || !rows[2].RunningInMode)
                         throw new Exception("Only the two Desktop owners should be highlighted, got: "+window.RunningLabel.Text);
-                    var (file,_,child)=DesktopChecks.Rewind(targets,root);
+                    var (file,_,child)=DesktopChecks.Rewind(targets,root,clearHistory:true);
                     rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Wait(()=>File.Exists(Path.Combine(root,"ordered")));
                     await Wait(()=>window.RunningLabel.Text=="");
                     if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==3 &&
                         File.ReadAllText(Path.Combine(d.Cards,file)).Contains(child.ToString())))
                         throw new Exception("target opened before both exits and final sync");
-                    File.WriteAllText(report,"Both old apps exited, final writes and rewind reached all profiles before B launched\nPASS\n");
+                    File.WriteAllText(report,"Both old apps exited, final writes and clearHistory rewind reached all profiles before B launched\nPASS\n");
                     app.Shutdown(0);return;
                 }
                 if(window.FindName("TerminalMode") is not RadioButton terminal ||
@@ -469,7 +598,8 @@ internal static class RelaySmoke
                         var close=Find<Button>(guide).Single(b=>b.IsVisible && b.IsCancel);
                         valid=guide.Owner==window && guide.IsVisible && labels.Any(s=>s.Contains("기존 세션 연결")) &&
                             labels.Any(s=>s.Contains("기존 창 유지하고 열기")) && labels.Any(s=>s.Contains("터미널")) &&
-                            labels.Any(s=>s.Contains("F5"));
+                            labels.Any(s=>s.Contains("F5")) && labels.Contains("세션 관리") &&
+                            labels.Contains("추천 · 사용량 추이") && labels.Contains("알림 · 트레이");
                         Capture(guide,"guide.png");
                         close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }),System.Windows.Threading.DispatcherPriority.Loaded);
@@ -575,6 +705,9 @@ internal static class RelaySmoke
                         var dialog=app.Windows.OfType<Dialog>().Single();
                         dialog.Opacity=0;
                         var boxes=Find<CheckBox>(dialog).ToList();
+                        var choices=Find<ComboBox>(dialog).ToArray();
+                        choices[^2].SelectedIndex=Array.IndexOf(Preferences.DayOptions,30);
+                        choices[^1].SelectedIndex=Array.IndexOf(Preferences.SizeOptions,512);
                         var priority=Find<RadioButton>(dialog).Where(r=>r.GroupName=="SwitchPriority").ToList();
                         restored=priority.Count==2 && priority[opts.PreferSoonestReset ? 1 : 0].IsChecked==true;
                         foreach(var box in boxes)
@@ -590,6 +723,7 @@ internal static class RelaySmoke
                     window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     var read=Preferences.Load(opts.Folder);
                     if(!restored || read.AutoSwitch!=enabled || read.SwitchAccounts.Count!=3 ||
+                        !read.KeepInTray || !read.LimitNotifications || read.BackupDays!=30 || read.BackupMiB!=512 ||
                         read.PreferSoonestReset!=soonest || !read.ShowRemainingTime ||
                         (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
@@ -642,7 +776,7 @@ internal static class RelaySmoke
                 subtype="success",response=new {rate_limits=new {five_hour=new {utilization=used,resets_at=reset}}}}}));
             return 0;
         }
-        if(mode=="desktop-keep")
+        if(mode is "desktop-keep" or "desktop-preflight")
         {
             string target=Path.Combine(root,"DesktopProfiles","account2");
             if(args is ["--mock-desktop",var source,_])target=source;
@@ -710,6 +844,11 @@ internal static class RelaySmoke
             return 0;
         }
         if(args[0]!="--session-id" || (args.Length==2)!=(mode=="disabled"))return 5;
+        // Keep the simulated CLI's private console out of the foreground. We still
+        // require the genuine Ctrl+D sequence and fail on all other input.
+        var owners=new uint[2];
+        if(GetConsoleProcessList(owners,2)==1 && owners[0]==Environment.ProcessId &&
+            GetConsoleWindow() is var console && console!=0)ShowWindow(console,0);
         Guid session=Guid.Parse(args[1]);
         var dir=Directory.CreateDirectory(Path.Combine(profile,"projects","sample"));
         string path=Path.Combine(dir.FullName,session+".jsonl");
@@ -734,15 +873,27 @@ internal static class RelaySmoke
         Notify("StopFailure");
         File.WriteAllText(Path.Combine(root,"ready"),"");
         int ctrlD=0;
-        for(int i=0;i<330;i++)
+        try
         {
-            if(File.Exists(Path.Combine(root,"finished")))return 0;
-            while(Console.KeyAvailable)
+            for(int i=0;i<330;i++)
             {
-                if(Console.ReadKey(true).KeyChar!='\u0004')return 6;
-                if(++ctrlD==2){ File.WriteAllText(Path.Combine(root,"exit-request"),"");return 0; }
+                if(File.Exists(Path.Combine(root,"finished")))return 0;
+                while(Console.KeyAvailable)
+                {
+                    if(Console.ReadKey(true).KeyChar!='\u0004')
+                    {
+                        File.WriteAllText(Path.Combine(root,"mock-error"),"Unexpected input in private test console");
+                        return 6;
+                    }
+                    if(++ctrlD==2){ File.WriteAllText(Path.Combine(root,"exit-request"),"");return 0; }
+                }
+                Thread.Sleep(100);
             }
-            Thread.Sleep(100);
+        }
+        catch(Exception e)
+        {
+            File.WriteAllText(Path.Combine(root,"mock-error"),"Test console unavailable: "+e.GetType().Name);
+            throw;
         }
         return 7;
     }

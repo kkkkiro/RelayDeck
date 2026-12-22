@@ -192,16 +192,7 @@
         </StackPanel>
       </DockPanel>
     </Border>
-    <DockPanel Grid.Row="1" Margin="32,22,32,17" LastChildFill="False">
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <TextBlock x:Name="Heading" FontSize="24" FontWeight="Bold" Text="계정별 잔여 한도" VerticalAlignment="Center" />
-        <Border Background="#E2E8F6" Padding="9,2" CornerRadius="6" Margin="12,3,0,0" VerticalAlignment="Center">
-          <TextBlock x:Name="CountLabel" FontWeight="Bold" Foreground="#395180" FontSize="14"/>
-        </Border>
-        <TextBlock x:Name="RunningLabel" MaxWidth="320" TextTrimming="CharacterEllipsis"
-                   Margin="18,4,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"
-                   Foreground="#087460" AutomationProperties.LiveSetting="Polite"/>
-      </StackPanel>
+    <DockPanel Grid.Row="1" Margin="32,22,32,17">
       <Button x:Name="Add" DockPanel.Dock="Right" Click="AddClick" Style="{StaticResource Primary}" Height="39" Padding="16,0">
         <StackPanel Orientation="Horizontal">
           <Path Data="M0,6 L12,6 M6,0 L6,12" Stroke="White" StrokeThickness="1.8" VerticalAlignment="Center"/>
@@ -211,6 +202,17 @@
       <local:Hint Topic="Add" DockPanel.Dock="Right" Margin="0,0,4,0"/>
       <Button x:Name="ConnectAllResets" DockPanel.Dock="Right" Click="ConnectAllResetsClick"
               Padding="12,0" Height="37" Margin="8,0,12,0" Visibility="Collapsed" FontSize="13"/>
+      <Button x:Name="UsageHistory" DockPanel.Dock="Right" Click="UsageHistoryClick" Content="사용량 추이"
+              Padding="12,0" Height="37" Margin="8,0,4,0" FontSize="13" ToolTip="계정별로 최근 7일과 8주의 사용량을 봅니다."/>
+      <DockPanel VerticalAlignment="Center">
+        <TextBlock x:Name="Heading" FontSize="24" FontWeight="Bold" Text="계정별 잔여 한도" VerticalAlignment="Center" />
+        <Border Background="#E2E8F6" Padding="9,2" CornerRadius="6" Margin="12,3,0,0" VerticalAlignment="Center">
+          <TextBlock x:Name="CountLabel" FontWeight="Bold" Foreground="#395180" FontSize="14"/>
+        </Border>
+        <TextBlock x:Name="RunningLabel" TextTrimming="CharacterEllipsis"
+                   Margin="18,4,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"
+                   Foreground="#087460" AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
     </DockPanel>
     <Border Grid.Row="2" Background="#E8EDF6" CornerRadius="10" Margin="32,0,32,16" Padding="17,10,10,10">
       <StackPanel>
@@ -230,6 +232,8 @@
           <TextBlock x:Name="SessionSummary" FontWeight="SemiBold" FontSize="13" Foreground="#284367"/>
         </Border>
         <local:Hint x:Name="SharingHelp" Topic="Share" Margin="0,0,6,0"/>
+        <Button x:Name="SessionManager" Content="세션 관리" DockPanel.Dock="Right" Height="31" Padding="12,0"
+                Click="ManageSessionsClick" Margin="10,0,0,0" ToolTip="동기화 상태 확인, 재시도, 백업 복구 및 진단 로그"/>
         <local:Hint Topic="Connect" DockPanel.Dock="Right" Margin="2,0,0,0" Visibility="{Binding Visibility,ElementName=ConnectSession}"/>
         <Button x:Name="ConnectSession" Content="기존 세션 연결" DockPanel.Dock="Right" Height="31" Padding="12,0"
                 Click="ConnectClick" Margin="10,0,0,0"/>

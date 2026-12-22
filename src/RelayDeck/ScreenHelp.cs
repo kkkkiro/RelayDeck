@@ -15,6 +15,9 @@ internal static class ScreenHelp
         ["Share"]=new("합치기 · 계정별","실행 버튼 아래에서 고르세요. ‘합치기’를 선택한 계정끼리만 Code 탭의 대화를 공유합니다. ‘계정별’은 다음 실행부터 해당 계정의 대화만 보여 줍니다."),
         ["Launch"]=new("실행 · 새 창","기존 Desktop 창을 닫고 선택한 계정으로 엽니다. 진행 중인 작업과 입력을 먼저 저장하세요."),
         ["Keep"]=new("기존 창 유지하고 열기","계정의 ••• 메뉴에서 선택하세요. 기존 창은 유지하고 새 창에 선택한 세션 모드를 적용합니다. 같은 대화를 동시에 편집하지 마세요."),
+        ["Manage"]=new("세션 관리","계정·세션별 동기화 문제를 확인하고 선택한 항목만 재시도합니다. 대화 충돌이 있으면 기존 창을 유지합니다. 백업 복구와 되돌리기는 해당 Desktop을 종료한 뒤 사용하세요."),
+        ["Trends"]=new("추천 · 사용량 추이","최근 15분 안에 확인한 계정 중 잔여 한도에 여유가 있는 계정을 추천합니다. 최근 사용 속도로 소진 시각을 추정합니다. ‘사용량 추이’에서 7일·8주간 사용률 증가분을 봅니다."),
+        ["Background"]=new("알림 · 트레이","설정에서 20%·10%·5% 잔여 알림과 트레이 상주를 각각 켤 수 있습니다. 트레이 상주 중 완전히 종료하려면 아이콘을 우클릭하고 ‘종료’를 선택하세요."),
         ["Add"]=new("계정 추가","일반 창은 Claude 웹에 로그인한 계정으로 연결됩니다. 다른 계정을 추가할 때는 시크릿 창도 쓸 수 있습니다."),
         ["Account"]=new("계정 · 실행 중","선택한 모드에서 실행 중인 계정만 초록색으로 표시합니다. Desktop 창과 터미널은 따로 확인합니다. 주황색은 별도 작업에 대한 안내입니다."),
         ["Five"]=new("5시간","현재 5시간 구간에 남은 한도입니다. 정보 없음은 조회 결과에 이 항목이 빠졌다는 뜻입니다."),
@@ -90,8 +93,8 @@ internal sealed partial class Dialog
                 guide.body.Children.Add(row);
             }
         }
-        Section("Claude Desktop","Share","Launch","Keep");
-        Section("계정과 잔여 한도","Add","Account","Five","Week","Model","Reset","Refresh");
+        Section("Claude Desktop","Share","Launch","Keep","Manage");
+        Section("계정과 잔여 한도","Add","Account","Five","Week","Model","Reset","Refresh","Trends","Background");
         Section("터미널 전용 기능","Folder","TerminalShare","TerminalLaunch","Connect","Switch");
         guide.ShowDialog();
     }

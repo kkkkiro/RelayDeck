@@ -5,13 +5,15 @@ namespace RelayDeck;
 
 // Desktop stores Code sidebar records separately from the JSONL transcripts.
 // A session's mode is distinct from per-account grants, MCP settings and login state.
-internal sealed class DesktopSessions(string storageRoot)
+internal sealed partial class DesktopSessions(string storageRoot)
 {
     internal readonly record struct Result(int Total,int Shared,int Pending,int Errors,int Written,int Conflicts=0);
+    internal sealed record Issue(DesktopProfile Target,string Name,string Reason,bool Pending);
+    public IReadOnlyList<Issue> Issues {get;private set;}=[];
     // Tie order when several active profiles disagree: prefer the more restrictive mode.
     enum Selection { Plan, Manual, Auto }
     sealed record Card(string File,long Size,DateTime Stamp,Guid Conversation,long Activity,long Turns,long TitleAt,bool Archived,
-        long Created,string Cwd,Selection Mode,bool Untouched)
+        long Created,string Cwd,ModeSettings Mode,bool Untouched)
     {
         public (long,long,long) Revision=>(Activity,Turns,TitleAt);
     }
@@ -20,7 +22,7 @@ internal sealed class DesktopSessions(string storageRoot)
         "worktreeName","sourceBranch","branch","createdAt","model","effort","isArchived","archiveSetAtMs"];
     static readonly string[] Progress=["lastActivityAt","lastTurnEdgeAt","lastFocusedAt","completedTurns",
         "lastAssistantUuid","lastAssistantCliSessionId","latestUserFrameAt"];
-    static readonly string[] History=["cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges"];
+    static readonly string[] History=["cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges","clearHistory"];
     static readonly string[] Title=["title","titleSetAtMs","titleSource"];
     static readonly string[] EmptyLists=["remoteMcpServersConfig","sessionPermissionUpdates","alwaysAllowedReasons"];
     static readonly HashSet<string> CopyFields=[..Location,..History,..Progress,..Title,..EmptyLists,"permissionMode","spawnSeed"];
@@ -54,10 +56,9 @@ internal sealed class DesktopSessions(string storageRoot)
         if(row.Str("sessionId")!=Path.GetFileNameWithoutExtension(name) || row.Str("recordKind") is not ("" or "ccd") ||
             !Guid.TryParse(row.Str("cliSessionId"),out var id) || id==Guid.Empty)throw new InvalidDataException();
         var mode=row.Str("permissionMode");
-        var selection=mode switch {"auto"=>Selection.Auto,"plan"=>Selection.Plan,_=>Selection.Manual};
         return cache[f.FullName]=new(f.FullName,f.Length,f.LastWriteTimeUtc,id,Number(row,"lastActivityAt"),
             Number(row,"completedTurns"),Number(row,"titleSetAtMs"),row.Field("isArchived").ValueKind==JsonValueKind.True,
-            Number(row,"createdAt"),row.Str("cwd"),selection,UntouchedCopy(row,mode));
+            Number(row,"createdAt"),row.Str("cwd"),ModeSettings.From(row,mode),UntouchedCopy(row,mode));
     }
     static bool ReadFailure(Exception ex)=>DesktopProfile.FileError(ex) || ex is InvalidDataException or InvalidOperationException;
 
@@ -80,8 +81,14 @@ internal sealed class DesktopSessions(string storageRoot)
 
     sealed record Owner(Guid Account,Guid Org);
     string OriginsFile=>Path.Combine(storageRoot,"DesktopSessionOrigins.json");
-    Dictionary<string,Owner> Origins()=>File.Exists(OriginsFile) ?
-        JsonSerializer.Deserialize<Dictionary<string,Owner>>(File.ReadAllBytes(OriginsFile)) ?? throw new InvalidDataException() : [];
+    Dictionary<string,Owner> Origins()
+    {
+        if(IndexStamp(OriginsFile)==null)return new(StringComparer.OrdinalIgnoreCase);
+        var owners=JsonSerializer.Deserialize<Dictionary<string,Owner>>(File.ReadAllBytes(OriginsFile));
+        if(owners==null || owners.Any(p=>!IsCard(p.Key) || p.Value==null ||
+            (p.Value.Account==Guid.Empty)!=(p.Value.Org==Guid.Empty)))throw new InvalidDataException();
+        return new(owners,StringComparer.OrdinalIgnoreCase);
+    }
 
     // Record the sole source before the first copy. Multiple pre-existing records
     // have no reliable creator, even if one has a more recent modification time.
@@ -98,21 +105,15 @@ internal sealed class DesktopSessions(string storageRoot)
             owners.Add(name,rows.Count==1 && !Hidden(card) ? new(profile.Account,profile.Org) : new(Guid.Empty,Guid.Empty));
             changed=true;
         }
-        if(!changed)return;
-        Directory.CreateDirectory(storageRoot);
-        string temp=OriginsFile+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            File.WriteAllBytes(temp,JsonSerializer.SerializeToUtf8Bytes(owners));
-            File.Move(temp,OriginsFile,true);
-        }
-        finally {if(File.Exists(temp))File.Delete(temp);}
+        if(changed)SaveIndex(OriginsFile,owners);
     }
 
-    public void UseAccount(IEnumerable<DesktopProfile> accounts,DesktopProfile target,CancellationToken token=default)
+    public void UseAccount(IEnumerable<DesktopProfile> accounts,DesktopProfile target,CancellationToken token=default,bool apply=true)
     {
+        cache.Clear();
+        lastPoll=null;
         var profiles=accounts.ToArray();
-        if(!profiles.Contains(target) || target.Open || !target.Matches() || !target.Ordinary())throw new IOException();
+        if(!profiles.Contains(target) || (apply && target.Open) || !target.Matches() || !target.Ordinary())throw new IOException();
         var owners=Origins();
         var self=new Owner(target.Account,target.Org);
         var changes=new List<(string Name,Card Row)>();
@@ -142,11 +143,43 @@ internal sealed class DesktopSessions(string storageRoot)
                 break;
             }
         }
+        if(!apply)return;
         foreach(var (name,row) in changes)
         {
             token.ThrowIfCancellationRequested();
             Rename(target,name,row,true);
         }
+    }
+
+    // clearHistory links history entries by their own IDs, not by transcript ID.
+    // Follow only explicit rewinds from current. A normal clear or a sibling in left
+    // does not establish a connection to the active transcript.
+    static bool ClearRewinds(JsonElement history,Card source,JsonElement leftAt,HashSet<Guid> prior,
+        HashSet<Guid> ancestors)
+    {
+        var current=history.Field("current");
+        var left=history.Field("left");
+        if(left.ValueKind!=JsonValueKind.Array || !Guid.TryParse(current.Str("id"),out var active) ||
+            active==Guid.Empty)return false;
+        var entries=new Dictionary<Guid,JsonElement>();
+        foreach(var entry in left.EnumerateArray())
+            if(!Guid.TryParse(entry.Str("id"),out var id) || id==Guid.Empty || id==active ||
+                !entries.TryAdd(id,entry))return false;
+        if(current.Field("cliSessionId").ValueKind!=JsonValueKind.Undefined &&
+            (!Guid.TryParse(current.Str("cliSessionId"),out var head) || head!=source.Conversation))return false;
+        long until=source.Activity;
+        while(current.Field("byRewind").ValueKind==JsonValueKind.True)
+        {
+            long at=Number(current,"clearedAt");
+            if(!Guid.TryParse(current.Str("parent"),out var key) || !entries.Remove(key,out var previous) ||
+                !Guid.TryParse(previous.Str("cliSessionId"),out var parent) || !prior.Contains(parent) ||
+                !string.Equals(previous.Str("folder"),source.Cwd,StringComparison.OrdinalIgnoreCase) ||
+                at<source.Created || at>until || at!=Number(leftAt,parent.ToString("D")) ||
+                parent==source.Conversation || !ancestors.Add(parent))return false;
+            current=previous;
+            until=at;
+        }
+        return ancestors.Count>0;
     }
 
     // A rewind keeps the Desktop session ID but moves the active transcript to a new ID.
@@ -159,7 +192,7 @@ internal sealed class DesktopSessions(string storageRoot)
         var prior=row.Field("priorCliSessionIds");
         var edges=row.Field("rewindEdges");
         var left=row.Field("priorCliSessionLeftAt");
-        if(prior.ValueKind!=JsonValueKind.Array || edges.ValueKind!=JsonValueKind.Array ||
+        if(prior.ValueKind!=JsonValueKind.Array || edges.ValueKind is not (JsonValueKind.Array or JsonValueKind.Undefined) ||
            left.ValueKind!=JsonValueKind.Object || !Guid.TryParse(row.Str("cliSessionId"),out var head) ||
            head!=source.Conversation)return false;
         var ids=new HashSet<Guid>();
@@ -168,19 +201,23 @@ internal sealed class DesktopSessions(string storageRoot)
             if(item.ValueKind!=JsonValueKind.String || !item.TryGetGuid(out var id) || id==Guid.Empty)return false;
             ids.Add(id);
         }
-        var parents=new Dictionary<Guid,Guid>();
-        foreach(var edge in edges.EnumerateArray())
-        {
-            if(!Guid.TryParse(edge.Str("parent"),out var parent) || parent==Guid.Empty ||
-               !Guid.TryParse(edge.Str("child"),out var child) || child==Guid.Empty ||
-               !parents.TryAdd(child,parent))return false;
-        }
         var ancestors=new HashSet<Guid>();
-        while(parents.TryGetValue(head,out var previous))
+        if(edges.ValueKind==JsonValueKind.Array && edges.GetArrayLength()>0)
         {
-            if(!ancestors.Add(previous))return false;
-            head=previous;
+            var parents=new Dictionary<Guid,Guid>();
+            foreach(var edge in edges.EnumerateArray())
+            {
+                if(!Guid.TryParse(edge.Str("parent"),out var parent) || parent==Guid.Empty ||
+                   !Guid.TryParse(edge.Str("child"),out var child) || child==Guid.Empty ||
+                   !parents.TryAdd(child,parent))return false;
+            }
+            while(parents.TryGetValue(head,out var previous))
+            {
+                if(!ancestors.Add(previous))return false;
+                head=previous;
+            }
         }
+        else if(!ClearRewinds(row.Field("clearHistory"),source,left,ids,ancestors))return false;
         foreach(var old in copies)
         {
             if(old.Conversation==source.Conversation)continue;
@@ -193,49 +230,59 @@ internal sealed class DesktopSessions(string storageRoot)
     }
 
     public Result Sync(IEnumerable<DesktopProfile> accounts,bool apply=true,CancellationToken token=default,
-        DesktopProfile? destination=null,bool includeTranscripts=true,DesktopProfile[]? separate=null)
+        DesktopProfile? destination=null,bool includeTranscripts=true,DesktopProfile[]? separate=null,string? onlyName=null,
+        Action<DesktopProfile,string>? verified=null)
     {
+        var issues=new List<Issue>();
+        Issues=issues.AsReadOnly();
+        ReusedGroups=0;
         var targets=accounts.DistinctBy(a=>a.Data,StringComparer.OrdinalIgnoreCase).ToList();
-        if(destination!=null && !targets.Contains(destination))throw new InvalidDataException();
+        if(destination!=null && !targets.Contains(destination) || onlyName!=null && !IsCard(onlyName))
+            throw new InvalidDataException();
         if(targets.Count==0)return default;
-        var groups=new Dictionary<string,Dictionary<DesktopProfile,Card>>(StringComparer.OrdinalIgnoreCase);
-        var excluded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var deleted=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var owners=Origins();
+        bool polling=apply && !includeTranscripts && destination==null && onlyName==null && verified==null;
+        var previous=polling ? lastPoll : null;
+        lastPoll=null;
+        if(!polling)cache.Clear();
+        var completed=polling ? new Dictionary<string,Card[]>(StringComparer.OrdinalIgnoreCase) : null;
         int errors=0,shared=0,pending=0,written=0,conflicts=0;
-        foreach(var target in targets)
+
+        void Error(DesktopProfile target,string name,string reason)
         {
-            try
-            {
-                if(!target.Ordinary() || !target.Matches())throw new InvalidDataException();
-                foreach(var file in new DirectoryInfo(target.Cards).EnumerateFiles())
-                {
-                    token.ThrowIfCancellationRequested();
-                    var name=file.Name;
-                    if(name.StartsWith("deleted_")){deleted.Add("local_"+name[8..]+".json");continue;}
-                    if(name.StartsWith(HiddenPrefix,StringComparison.Ordinal) && name.EndsWith(".saved",StringComparison.Ordinal))
-                        name="local_"+name[HiddenPrefix.Length..^6]+".json";
-                    if(!IsCard(name))continue;
-                    try
-                    {
-                        seen.Add(file.FullName);
-                        var card=Read(file,name);
-                        if(card.Untouched && owners.TryGetValue(name,out var owner) && owner.Account==target.Account && owner.Org==target.Org)
-                            card=card with {Untouched=false};
-                        if(!groups.TryGetValue(name,out var rows))groups[name]=rows=[];
-                        if(!rows.TryAdd(target,card))throw new InvalidDataException();
-                    }
-                    catch(Exception e) when(ReadFailure(e)){errors++;excluded.Add(name);}
-                }
-            }
-            // An unreadable profile may have deletion markers. Don't publish a partial scan.
-            catch(Exception e) when(ReadFailure(e)){return new(0,0,0,errors+1,0);}
+            issues.Add(new(target,name,reason,false));
+            errors++;
         }
-        foreach(var path in cache.Keys.Where(k=>!seen.Contains(k)).ToArray())cache.Remove(path);
+        void Wait(DesktopProfile target,string name,string operation)
+        {
+            var reason=target.LockState switch
+            {
+                DesktopProfile.ProfileLock.Held=>"Desktop 종료 후 "+operation,
+                DesktopProfile.ProfileLock.Unknown=>"Desktop 잠금 상태를 확인할 수 없어 대기 중입니다.",
+                _=>operation
+            };
+            issues.Add(new(target,name,reason,true));
+            pending++;
+        }
+        Dictionary<string,Owner> owners;
+        ModeIndex modes;
+        try
+        {
+            if(previous!=null && !previous.Matches(targets,OriginsFile,ModesFile))previous=null;
+            owners=previous?.Owners??Origins();
+            modes=previous?.Modes??Modes();
+        }
+        catch(Exception e) when(ReadFailure(e))
+        {
+            Error(destination??targets[0],"","세션 소유권 또는 모드 기록을 읽을 수 없습니다.");
+            return new(0,0,0,errors,0);
+        }
+        var scan=new Scan();
+        if(!ReadGroups(targets,scan,onlyName,token,Error))return new(0,0,0,errors,0);
+        var groups=scan.Groups;
+        var excluded=scan.Excluded;
         var participants=targets.Select(t=>new Owner(t.Account,t.Org)).ToHashSet();
         // A former member's copy can still be present in every remaining profile.
-        // Keep it out of both the sidebar and the source set before resolving history.
+        // A deletion blocks sharing, but must not strand a different profile's own card.
         foreach(var (name,rows) in groups)
         {
             if(excluded.Contains(name))continue;
@@ -243,88 +290,163 @@ internal sealed class DesktopSessions(string storageRoot)
                 ? !participants.Contains(owner)
                 : separate?.Any(p=>File.Exists(Path.Combine(p.Cards,name)) ||
                     File.Exists(Path.Combine(p.Cards,HiddenName(name))))==true;
-            if(!outside)continue;
+            if(!outside && !scan.Deleted.Contains(name))continue;
             excluded.Add(name);
             foreach(var (target,card) in rows)
             {
                 token.ThrowIfCancellationRequested();
-                if(Hidden(card) || (destination!=null && destination!=target) ||
+                if(Hidden(card)==outside || (destination!=null && destination!=target) ||
                     File.Exists(Path.Combine(target.Cards,"deleted_"+name[6..^5])))continue;
-                if(!apply || target.Open){pending++;continue;}
-                try {Rename(target,name,card,true);written++;}
-                catch(Exception e) when(ReadFailure(e)){errors++;}
+                if(!apply || target.Open){Wait(target,name,outside ? "세션을 숨깁니다." : "세션을 다시 표시합니다.");continue;}
+                try {Rename(target,name,card,outside);written++;}
+                catch(Exception e) when(ReadFailure(e)){Error(target,name,"세션 표시 상태를 변경할 수 없습니다.");}
             }
         }
-        // A deletion blocks publishing across accounts. It must not also hide
-        // a different profile's own pre-existing record when leaving account mode.
-        foreach(var name in deleted)
+        try
         {
-            if(!excluded.Add(name) || !groups.TryGetValue(name,out var rows))continue;
-            foreach(var (target,card) in rows)
+            if(apply && targets.Count>1)RememberOrigins(groups,excluded,owners);
+        }
+        catch(Exception e) when(ReadFailure(e))
+        {
+            Error(destination??targets[0],"","세션 소유권 기록을 저장할 수 없습니다.");
+            return new(0,0,pending,errors,written);
+        }
+        DesktopTranscripts? transcripts=null;
+        if(includeTranscripts && targets.Count>1)
+        {
+            try {transcripts=new(targets,token);}
+            catch(Exception e) when(ReadFailure(e))
+            {
+                const string reason="대화 기록 폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.";
+                int before=errors;
+                foreach(var target in targets)
+                {
+                    try {_=new DesktopTranscripts([target],token);}
+                    catch(Exception ex) when(ReadFailure(ex)){Error(target,"",reason);}
+                }
+                if(errors==before)Error(destination??targets[0],"",reason);
+                return new(0,0,pending,errors,written);
+            }
+        }
+        var backup=Path.Combine(storageRoot,"DesktopBackups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]);
+        int total=groups.Keys.Count(k=>!excluded.Contains(k));
+        try
+        {
+            foreach(var (name,rows) in groups)
             {
                 token.ThrowIfCancellationRequested();
-                if(!Hidden(card) || (destination!=null && destination!=target) ||
-                    File.Exists(Path.Combine(target.Cards,"deleted_"+name[6..^5])))continue;
-                if(!apply || target.Open){pending++;continue;}
-                try {Rename(target,name,card,false);written++;}
-                catch(Exception e) when(ReadFailure(e)){errors++;}
-            }
-        }
-        if(apply && targets.Count>1)RememberOrigins(groups,excluded,owners);
-        var transcripts=includeTranscripts && targets.Count>1 ? new DesktopTranscripts(targets,token) : null;
-        var backup=Path.Combine(storageRoot,"DesktopBackups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]);
-        foreach(var (name,rows) in groups)
-        {
-            token.ThrowIfCancellationRequested();
-            if(excluded.Contains(name))continue;
-            // A copy and its source normally have exactly the same progress.
-            var newest=rows.Values.OrderByDescending(r=>r.Revision).ThenBy(r=>r.Untouched).ThenBy(r=>r.Mode).First();
-            // Catching up can make two different local choices tie. Don't undo a copy on the verification pass.
-            bool agreed=!newest.Untouched && !rows.Values.Any(r=>!r.Untouched && r.Revision==newest.Revision && r.Mode!=newest.Mode);
-            if(rows.Values.Any(r=>r.Conversation!=newest.Conversation))
-            {
-                try
+                if(excluded.Contains(name))continue;
+                if(previous!=null && previous.Completed.TryGetValue(name,out var snapshot) &&
+                    rows.Values.SequenceEqual(snapshot,ReferenceEqualityComparer.Instance))
                 {
-                    if(!VerifiedRewind(newest,rows.Values)){errors++;conflicts++;continue;}
+                    completed![name]=snapshot;
+                    ReusedGroups++;
+                    shared++;
+                    continue;
                 }
-                catch(Exception e) when(ReadFailure(e)){errors++;continue;}
-            }
-            DesktopTranscripts.Transcript? transcript;
-            try {transcript=transcripts?.Resolve(newest.Conversation,newest.Cwd);}
-            catch(Exception e) when(ReadFailure(e)){errors++;conflicts++;continue;}
-            bool complete=true;
-            foreach(var target in targets)
-            {
-                // Read all sources and deletion markers, but only publish and verify the requested destination.
-                if(destination!=null && target!=destination)continue;
-                rows.TryGetValue(target,out var old);
-                try
+                var raw=polling && rows.Count==targets.Count ? rows.Values.ToArray() : null;
+                owners.TryGetValue(name,out var owner);
+                var (newest,agreed)=modes.Source(name,rows,owner);
+                void Conflict(string reason)
                 {
-                    if(transcript!=null && !DesktopTranscripts.Ensure(transcript,target,apply))
-                    {complete=false;pending++;continue;}
-                    if(old!=null && Hidden(old))
+                    foreach(var profile in rows.Keys)issues.Add(new(profile,name,reason,false));
+                    errors++;
+                    conflicts++;
+                }
+                if(rows.Values.Any(r=>r.Conversation!=newest.Conversation))
+                {
+                    try
                     {
-                        if(!apply || target.Open){complete=false;pending++;continue;}
-                        var restored=Rename(target,name,old,false);
-                        if(old==newest)newest=restored;
-                        old=restored;
+                        if(!VerifiedRewind(newest,rows.Values))
+                        {
+                            Conflict("대화 기록 충돌로 되감기 전후의 연결을 확인할 수 없습니다.");
+                            continue;
+                        }
+                    }
+                    catch(Exception e) when(ReadFailure(e))
+                    {
+                        Error(rows.First(pair=>pair.Value==newest).Key,name,"되감기 기록을 읽을 수 없습니다.");
+                        continue;
+                    }
+                }
+                DesktopTranscripts.Transcript? transcript;
+                try {transcript=transcripts?.Resolve(newest.Conversation,newest.Cwd);}
+                catch(Exception e) when(ReadFailure(e))
+                {
+                    Conflict("대화 기록 충돌 또는 접근 오류로 동일한 기록인지 확인할 수 없습니다.");
+                    continue;
+                }
+                bool complete=true;
+                int before=written;
+                foreach(var target in targets)
+                {
+                    // Read all sources and deletion markers, but only publish and verify the requested destination.
+                    if(destination!=null && target!=destination)continue;
+                    rows.TryGetValue(target,out var old);
+                    if(apply && old is {Untouched:false})modes.Protect(target,name,trackedOnly:true);
+                    string failure="대화 기록 파일을 연결할 수 없습니다. 저장 위치와 접근 권한을 확인하세요.";
+                    try
+                    {
+                        if(transcript!=null && !DesktopTranscripts.Ensure(transcript,target,apply))
+                        {complete=false;Wait(target,name,"대화 기록을 연결합니다.");continue;}
+                        if(old!=null && Hidden(old))
+                        {
+                            if(!apply || target.Open){complete=false;Wait(target,name,"세션을 다시 표시합니다.");continue;}
+                            failure="숨긴 세션을 다시 표시할 수 없습니다.";
+                            var restored=Rename(target,name,old,false);
+                            if(old==newest)newest=restored;
+                            old=restored;
+                            written++;
+                        }
+                        bool copyMode=old==null || (agreed && old.Untouched && old.Mode!=newest.Mode);
+                        if(old?.Revision==newest.Revision && !copyMode){verified?.Invoke(target,name);continue;}
+                        if(!apply || target.Open){complete=false;Wait(target,name,"세션 목록을 동기화합니다.");continue;}
+                        failure="세션 파일이 변경되었거나 저장할 수 없습니다. 접근 권한을 확인한 뒤 다시 시도하세요.";
+                        if(targets.Any(p=>File.Exists(Path.Combine(p.Cards,"deleted_"+name[6..^5]))))throw new IOException();
+                        Publish(target,name,newest,old,backup,copyMode);
+                        if(old==null || old.Untouched)modes.Record(target,name,newest,old,copyMode);
                         written++;
                     }
-                    bool copyMode=old==null || (agreed && old.Untouched && old.Mode!=newest.Mode);
-                    if(old?.Revision==newest.Revision && !copyMode)continue;
-                    if(!apply || target.Open){complete=false;pending++;continue;}
-                    if(targets.Any(p=>File.Exists(Path.Combine(p.Cards,"deleted_"+name[6..^5]))))throw new IOException();
-                    Publish(target,name,newest,old,backup,copyMode);
-                    written++;
+                    catch(Exception e) when(ReadFailure(e)){complete=false;Error(target,name,failure);}
                 }
-                catch(Exception e) when(ReadFailure(e)){complete=false;errors++;}
+                if(!complete)continue;
+                shared++;
+                if(raw!=null && written==before)completed![name]=raw;
             }
-            if(complete)shared++;
         }
-        return new(groups.Keys.Count(k=>!excluded.Contains(k)),shared,pending,errors,written,conflicts);
+        finally
+        {
+            if(apply && modes.Changed)
+            {
+                try {SaveIndex(ModesFile,modes);modes.Saved();}
+                catch(Exception e) when(ReadFailure(e)){Error(destination??targets[0],"","세션 모드 기록을 저장할 수 없습니다.");}
+            }
+        }
+        if(polling && !modes.Changed)
+        {
+            try {lastPoll=new(targets.ToArray(),IndexStamp(OriginsFile),IndexStamp(ModesFile),owners,modes,completed!);}
+            catch(Exception e) when(ReadFailure(e)){lastPoll=null;}
+        }
+        return new(total,shared,pending,errors,written,conflicts);
     }
 
     static JsonObject Load(string path)=>JsonNode.Parse(File.ReadAllBytes(path))?.AsObject() ?? throw new InvalidDataException();
+    static JsonObject SharedHistory(JsonObject history)
+    {
+        // Transfer the links and sidebar labels, never arbitrary per-profile state.
+        static JsonObject Entry(JsonObject entry)
+        {
+            var copy=new JsonObject();
+            foreach(var (key,value) in entry)
+                if(value is JsonValue && key is "id" or "parent" or "byRewind" or "clearedAt" or
+                    "cliSessionId" or "title" or "folder" or "boxAfterAnswer")copy[key]=value.DeepClone();
+            return copy;
+        }
+        var result=new JsonObject();
+        if(history["current"] is JsonObject current)result["current"]=Entry(current);
+        if(history["left"] is JsonArray left)result["left"]=new JsonArray(left.OfType<JsonObject>().Select(Entry).ToArray());
+        return result;
+    }
     static void Publish(DesktopProfile target,string name,Card source,Card? old,string backupRoot,bool copyMode)
     {
         if(!Current(source) || old!=null && !Current(old))throw new IOException();
@@ -342,18 +464,21 @@ internal sealed class DesktopSessions(string storageRoot)
         }
         if(copyMode)
         {
-            row["permissionMode"]=source.Mode switch {Selection.Auto=>"auto",Selection.Plan=>"plan",_=>"default"};
+            row["permissionMode"]=source.Mode.Value switch {Selection.Auto=>"auto",Selection.Plan=>"plan",_=>"default"};
             row.Remove("autoChosenInApp");
             row.Remove("modeBeforePlan");
-            if(source.Mode!=Selection.Manual && incoming["autoChosenInApp"]?.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
-                Copy("autoChosenInApp");
-            if(source.Mode==Selection.Plan && incoming["modeBeforePlan"] is JsonValue before &&
-                before.TryGetValue<string>(out var mode) && mode is "auto" or "default")Copy("modeBeforePlan");
+            if(source.Mode.AutoChosen is bool chosen)row["autoChosenInApp"]=chosen;
+            if(source.Mode.WasAuto is bool auto)row["modeBeforePlan"]=auto ? "auto" : "default";
         }
         if(old==null || source.Conversation!=old.Conversation)
         {
             // Carry the rewind evidence with the head so a partially completed sync can resume.
-            foreach(var field in History)Copy(field);
+            foreach(var field in History)
+            {
+                row.Remove(field);
+                if(field!="clearHistory")Copy(field);
+                else if(incoming[field] is JsonObject history)row[field]=SharedHistory(history);
+            }
             if(old!=null)foreach(var field in Progress)row.Remove(field);
         }
         if(old?.Revision!=source.Revision)

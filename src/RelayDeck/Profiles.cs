@@ -11,6 +11,12 @@ internal sealed class Preferences
     public int Interval { get; set; } = 5;
     public bool ShowRemainingTime { get; set; } = true;
     public bool ShowUsed { get; set; }
+    public bool KeepInTray { get; set; }
+    public bool LimitNotifications { get; set; }
+    public int BackupDays { get; set; }
+    public int BackupMiB { get; set; }
+    internal static readonly int[] DayOptions=[0,7,30,90,180,365];
+    internal static readonly int[] SizeOptions=[0,128,256,512,1024,2048];
     public bool TerminalMode { get; set; }
     public bool? DesktopShare { get; set; }
     public bool AutoSwitch { get; set; }
@@ -85,6 +91,8 @@ internal sealed class Preferences
                 string.IsNullOrWhiteSpace(p.Directory) || !Path.IsPathFullyQualified(p.Directory)))
             throw new InvalidDataException();
         if (result.Interval is not (0 or 5 or 10 or 15 or 30)) result.Interval = 5;
+        if (!DayOptions.Contains(result.BackupDays)) result.BackupDays = 0;
+        if (!SizeOptions.Contains(result.BackupMiB)) result.BackupMiB = 0;
         result.Selected=new(result.Selected??[],StringComparer.OrdinalIgnoreCase);
         if(result.DesktopMembers!=null)result.DesktopMembers=new(result.DesktopMembers,StringComparer.OrdinalIgnoreCase);
         if(result.TerminalMembers!=null)result.TerminalMembers=new(result.TerminalMembers,StringComparer.OrdinalIgnoreCase);
