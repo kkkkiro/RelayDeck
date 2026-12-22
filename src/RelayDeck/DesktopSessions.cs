@@ -4,17 +4,38 @@ using System.Text.Json.Nodes;
 namespace RelayDeck;
 
 // Desktop stores Code sidebar records separately from the JSONL transcripts.
-// Never copy login state, permissions, MCP settings, or scheduled tasks.
+// A session's mode is distinct from per-account grants, MCP settings and login state.
 internal sealed class DesktopSessions(string storageRoot)
 {
     internal readonly record struct Result(int Total,int Shared,int Pending,int Errors,int Written,int Conflicts=0);
+    // Tie order when several active profiles disagree: prefer the more restrictive mode.
+    enum Selection { Plan, Manual, Auto }
     sealed record Card(string File,long Size,DateTime Stamp,Guid Conversation,long Activity,long Turns,long TitleAt,bool Archived,
-        long Created,string Cwd);
+        long Created,string Cwd,Selection Mode,bool Untouched)
+    {
+        public (long,long,long) Revision=>(Activity,Turns,TitleAt);
+    }
     readonly Dictionary<string,Card> cache=new(StringComparer.OrdinalIgnoreCase);
     static readonly string[] Location=["recordKind","sessionId","cwd","originCwd","worktreePath",
         "worktreeName","sourceBranch","branch","createdAt","model","effort","isArchived","archiveSetAtMs"];
     static readonly string[] Progress=["lastActivityAt","lastTurnEdgeAt","lastFocusedAt","completedTurns",
         "lastAssistantUuid","lastAssistantCliSessionId","latestUserFrameAt"];
+    static readonly string[] History=["cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges"];
+    static readonly string[] Title=["title","titleSetAtMs","titleSource"];
+    static readonly string[] EmptyLists=["remoteMcpServersConfig","sessionPermissionUpdates","alwaysAllowedReasons"];
+    static readonly HashSet<string> CopyFields=[..Location,..History,..Progress,..Title,..EmptyLists,"permissionMode","spawnSeed"];
+
+    // Only untouched copies have exclusively our fields and empty account settings.
+    // In particular an explicit Manual choice (autoChosenInApp:false) is never a legacy default.
+    static bool UntouchedCopy(JsonElement row,string mode)
+    {
+        return mode is "default" or "auto" or "plan" && row.Field("spawnSeed") is {ValueKind:JsonValueKind.Object} seed &&
+            !seed.EnumerateObject().Any() &&
+            EmptyLists.All(k=>row.Field(k) is {ValueKind:JsonValueKind.Array} list && list.GetArrayLength()==0) &&
+            row.EnumerateObject().All(p=>CopyFields.Contains(p.Name) ||
+                (mode!="default" && p.NameEquals("autoChosenInApp") && p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False) ||
+                (mode=="plan" && p.NameEquals("modeBeforePlan") && row.Str("modeBeforePlan") is "auto" or "default"));
+    }
     static long Number(JsonElement obj,string name)=>obj.Field(name) is { ValueKind:JsonValueKind.Number } n &&
         n.TryGetInt64(out long value) ? value : 0;
     static bool Current(Card c)
@@ -32,9 +53,11 @@ internal sealed class DesktopSessions(string storageRoot)
         var row=json.RootElement;
         if(row.Str("sessionId")!=Path.GetFileNameWithoutExtension(name) || row.Str("recordKind") is not ("" or "ccd") ||
             !Guid.TryParse(row.Str("cliSessionId"),out var id) || id==Guid.Empty)throw new InvalidDataException();
+        var mode=row.Str("permissionMode");
+        var selection=mode switch {"auto"=>Selection.Auto,"plan"=>Selection.Plan,_=>Selection.Manual};
         return cache[f.FullName]=new(f.FullName,f.Length,f.LastWriteTimeUtc,id,Number(row,"lastActivityAt"),
             Number(row,"completedTurns"),Number(row,"titleSetAtMs"),row.Field("isArchived").ValueKind==JsonValueKind.True,
-            Number(row,"createdAt"),row.Str("cwd"));
+            Number(row,"createdAt"),row.Str("cwd"),selection,UntouchedCopy(row,mode));
     }
     static bool ReadFailure(Exception ex)=>DesktopProfile.FileError(ex) || ex is InvalidDataException or InvalidOperationException;
 
@@ -179,6 +202,7 @@ internal sealed class DesktopSessions(string storageRoot)
         var excluded=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var deleted=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var owners=Origins();
         int errors=0,shared=0,pending=0,written=0,conflicts=0;
         foreach(var target in targets)
         {
@@ -197,6 +221,8 @@ internal sealed class DesktopSessions(string storageRoot)
                     {
                         seen.Add(file.FullName);
                         var card=Read(file,name);
+                        if(card.Untouched && owners.TryGetValue(name,out var owner) && owner.Account==target.Account && owner.Org==target.Org)
+                            card=card with {Untouched=false};
                         if(!groups.TryGetValue(name,out var rows))groups[name]=rows=[];
                         if(!rows.TryAdd(target,card))throw new InvalidDataException();
                     }
@@ -207,7 +233,6 @@ internal sealed class DesktopSessions(string storageRoot)
             catch(Exception e) when(ReadFailure(e)){return new(0,0,0,errors+1,0);}
         }
         foreach(var path in cache.Keys.Where(k=>!seen.Contains(k)).ToArray())cache.Remove(path);
-        var owners=Origins();
         var participants=targets.Select(t=>new Owner(t.Account,t.Org)).ToHashSet();
         // A former member's copy can still be present in every remaining profile.
         // Keep it out of both the sidebar and the source set before resolving history.
@@ -252,7 +277,10 @@ internal sealed class DesktopSessions(string storageRoot)
         {
             token.ThrowIfCancellationRequested();
             if(excluded.Contains(name))continue;
-            var newest=rows.Values.OrderByDescending(r=>r.Activity).ThenByDescending(r=>r.Turns).ThenByDescending(r=>r.TitleAt).First();
+            // A copy and its source normally have exactly the same progress.
+            var newest=rows.Values.OrderByDescending(r=>r.Revision).ThenBy(r=>r.Untouched).ThenBy(r=>r.Mode).First();
+            // Catching up can make two different local choices tie. Don't undo a copy on the verification pass.
+            bool agreed=!newest.Untouched && !rows.Values.Any(r=>!r.Untouched && r.Revision==newest.Revision && r.Mode!=newest.Mode);
             if(rows.Values.Any(r=>r.Conversation!=newest.Conversation))
             {
                 try
@@ -282,10 +310,11 @@ internal sealed class DesktopSessions(string storageRoot)
                         old=restored;
                         written++;
                     }
-                    if(old!=null && (old.Activity,old.Turns,old.TitleAt)==(newest.Activity,newest.Turns,newest.TitleAt))continue;
+                    bool copyMode=old==null || (agreed && old.Untouched && old.Mode!=newest.Mode);
+                    if(old?.Revision==newest.Revision && !copyMode)continue;
                     if(!apply || target.Open){complete=false;pending++;continue;}
                     if(targets.Any(p=>File.Exists(Path.Combine(p.Cards,"deleted_"+name[6..^5]))))throw new IOException();
-                    Publish(target,name,newest,old,backup);
+                    Publish(target,name,newest,old,backup,copyMode);
                     written++;
                 }
                 catch(Exception e) when(ReadFailure(e)){complete=false;errors++;}
@@ -296,7 +325,7 @@ internal sealed class DesktopSessions(string storageRoot)
     }
 
     static JsonObject Load(string path)=>JsonNode.Parse(File.ReadAllBytes(path))?.AsObject() ?? throw new InvalidDataException();
-    static void Publish(DesktopProfile target,string name,Card source,Card? old,string backupRoot)
+    static void Publish(DesktopProfile target,string name,Card source,Card? old,string backupRoot,bool copyMode)
     {
         if(!Current(source) || old!=null && !Current(old))throw new IOException();
         var incoming=Load(source.File);
@@ -308,21 +337,31 @@ internal sealed class DesktopSessions(string storageRoot)
         if(old==null)
         {
             foreach(var field in Location)Copy(field);
-            row["permissionMode"]="default";
-            row["remoteMcpServersConfig"]=new JsonArray();
-            row["sessionPermissionUpdates"]=new JsonArray();
-            row["alwaysAllowedReasons"]=new JsonArray();
+            foreach(var field in EmptyLists)row[field]=new JsonArray();
             row["spawnSeed"]=new JsonObject();
+        }
+        if(copyMode)
+        {
+            row["permissionMode"]=source.Mode switch {Selection.Auto=>"auto",Selection.Plan=>"plan",_=>"default"};
+            row.Remove("autoChosenInApp");
+            row.Remove("modeBeforePlan");
+            if(source.Mode!=Selection.Manual && incoming["autoChosenInApp"]?.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
+                Copy("autoChosenInApp");
+            if(source.Mode==Selection.Plan && incoming["modeBeforePlan"] is JsonValue before &&
+                before.TryGetValue<string>(out var mode) && mode is "auto" or "default")Copy("modeBeforePlan");
         }
         if(old==null || source.Conversation!=old.Conversation)
         {
             // Carry the rewind evidence with the head so a partially completed sync can resume.
-            foreach(var field in new[]{"cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges"})Copy(field);
+            foreach(var field in History)Copy(field);
             if(old!=null)foreach(var field in Progress)row.Remove(field);
         }
-        foreach(var field in Progress)Copy(field);
-        if(old==null || source.TitleAt>=old.TitleAt)
-            foreach(var field in new[]{"title","titleSetAtMs","titleSource"})Copy(field);
+        if(old?.Revision!=source.Revision)
+        {
+            foreach(var field in Progress)Copy(field);
+            if(old==null || source.TitleAt>=old.TitleAt)
+                foreach(var field in Title)Copy(field);
+        }
         if(!Current(source) || old!=null && !Current(old) || !target.Matches() || !target.Ordinary() ||
             File.Exists(Path.Combine(target.Cards,"deleted_"+name[6..^5])))throw new IOException();
         string backup=Path.Combine(backupRoot,target.Account.ToString("N"));

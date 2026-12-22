@@ -277,6 +277,96 @@ internal static class DesktopChecks
         check(sync.Sync(targets).Errors>0 && File.ReadAllText(Transcript(c))=="different history" &&
             File.ReadAllText(Transcript(a))=="first turn\nsecond turn\n","refuse divergent transcript files without overwriting either");
     }
+    static void CheckPermissionModes(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var a=targets[0];var b=targets[1];var c=targets[2];
+        var sync=new DesktopSessions(root);
+        string id="local_"+Guid.NewGuid();
+        string PathFor(DesktopProfile p)=>Path.Combine(p.Cards,id+".json");
+        JsonObject Read(DesktopProfile p)=>JsonNode.Parse(File.ReadAllBytes(PathFor(p)))!.AsObject();
+        var original=JsonSerializer.Serialize(new{recordKind="ccd",sessionId=id,cliSessionId=Guid.NewGuid(),cwd=root,
+            lastActivityAt=10,completedTurns=2,permissionMode="auto",autoChosenInApp=true,
+            sessionPermissionUpdates=new[]{"grant"},alwaysAllowedReasons=new[]{"reason"},
+            remoteMcpServersConfig=new[]{"connector"},spawnSeed=new{localOnly=true}});
+        File.WriteAllText(PathFor(c),original);
+        check(sync.Sync(targets,destination:b).Written==1 && !File.Exists(PathFor(a)) &&
+            Read(b)["permissionMode"]!.GetValue<string>()=="auto" && Read(b)["autoChosenInApp"]!.GetValue<bool>(),
+            "copy the Desktop Auto selection to a new destination");
+        var copy=Read(b);
+        check(copy["sessionPermissionUpdates"]!.AsArray().Count==0 && copy["alwaysAllowedReasons"]!.AsArray().Count==0 &&
+            copy["remoteMcpServersConfig"]!.AsArray().Count==0 && copy["spawnSeed"]!.AsObject().Count==0 &&
+            File.ReadAllText(PathFor(c))==original,"Auto does not carry approvals, connectors or spawn settings");
+
+        // Older RelayDeck versions wrote the same progress with a hard-coded manual mode.
+        copy["permissionMode"]="default";
+        copy.Remove("autoChosenInApp");
+        copy["lastFocusedAt"]=42;
+        string legacy=copy.ToJsonString();
+        File.WriteAllText(PathFor(a),legacy);
+        File.WriteAllText(PathFor(b),legacy);
+        sync=new DesktopSessions(Path.Combine(root,"legacy"));
+        check(sync.Sync(targets,false)==new DesktopSessions.Result(1,0,2,0,0) && File.ReadAllText(PathFor(a))==legacy,
+            "detect old manual copies even when listed before the Auto source with identical progress");
+        using(var locked=File.Open(Path.Combine(a.Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets)==new DesktopSessions.Result(1,0,1,0,1) && File.ReadAllText(PathFor(a))==legacy &&
+                Read(b)["permissionMode"]!.GetValue<string>()=="auto","repair only closed Desktop copies");
+        check(sync.Sync(targets,destination:a).Written==1 && Read(a)["autoChosenInApp"]!.GetValue<bool>() &&
+            Read(a)["lastFocusedAt"]!.GetValue<int>()==42 && sync.Sync(targets).Written==0 &&
+            File.ReadAllText(PathFor(c))==original &&
+            Directory.EnumerateFiles(Path.Combine(root,"legacy","DesktopBackups"),id+".json",SearchOption.AllDirectories)
+                .Count(path=>File.ReadAllText(path)==legacy)==2,"back up and repair only the mode once, leaving the source untouched");
+
+        copy["autoChosenInApp"]=false;
+        File.WriteAllText(PathFor(a),copy.ToJsonString());
+        copy.Remove("autoChosenInApp");
+        copy["sessionPermissionUpdates"]=new JsonArray("target grant");
+        File.WriteAllText(PathFor(b),copy.ToJsonString());
+        var newer=Read(c);
+        newer["lastActivityAt"]=20;
+        File.WriteAllText(PathFor(c),newer.ToJsonString());
+        check(sync.Sync(targets).Written==2 && Read(a)["permissionMode"]!.GetValue<string>()=="default" &&
+            !Read(a)["autoChosenInApp"]!.GetValue<bool>() && Read(b)["permissionMode"]!.GetValue<string>()=="default" &&
+            Read(b)["sessionPermissionUpdates"]![0]!.GetValue<string>()=="target grant",
+            "keep explicit Manual selections and local grants when syncing newer progress");
+        File.WriteAllText(PathFor(b),legacy);
+        check(sync.Sync([c,a,b],destination:b).Written==1 && Read(b)["permissionMode"]!.GetValue<string>()=="default" &&
+            sync.Sync([a,c,b]).Written==0,"conflicting current choices cannot promote a third account to Auto by list order");
+        newer["lastActivityAt"]=30;
+        File.WriteAllText(PathFor(c),newer.ToJsonString());
+        check(sync.Sync(targets).Written==2 && Read(b)["permissionMode"]!.GetValue<string>()=="auto" &&
+            sync.Sync(targets,false).Pending==0,"a manual profile catching up cannot undo the newest Auto copy at launch verification");
+
+        id="local_"+Guid.NewGuid();
+        var plan=JsonSerializer.Serialize(new{sessionId=id,cliSessionId=Guid.NewGuid(),cwd=root,
+            permissionMode="plan",modeBeforePlan="auto",autoChosenInApp=true});
+        File.WriteAllText(PathFor(a),plan);
+        check(sync.Sync(targets).Written==2 && Read(b)["permissionMode"]!.GetValue<string>()=="plan" &&
+            Read(b)["modeBeforePlan"]!.GetValue<string>()=="auto" && Read(b)["autoChosenInApp"]!.GetValue<bool>(),
+            "keep Plan and its previous Auto selection instead of switching to Manual");
+        var source=Read(a);
+        source["permissionMode"]="auto";
+        source.Remove("modeBeforePlan");
+        File.WriteAllText(PathFor(a),source.ToJsonString());
+        check(sync.Sync([b,c,a]).Written==2 && Read(b)["permissionMode"]!.GetValue<string>()=="auto" &&
+            !Read(b).ContainsKey("modeBeforePlan"),"untouched copies follow the source out of Plan without another turn");
+        source["permissionMode"]="default";
+        source["autoChosenInApp"]=false;
+        File.WriteAllText(PathFor(a),source.ToJsonString());
+        check(sync.Sync([b,c,a]).Written==2 && Read(b)["permissionMode"]!.GetValue<string>()=="default" &&
+            !Read(b).ContainsKey("autoChosenInApp") && sync.Sync(targets).Written==0,
+            "turning Auto off also clears the Auto flag on untouched copies");
+        foreach(var mode in new[]{"default","bypassPermissions","unknown"})
+        {
+            id="local_"+Guid.NewGuid();
+            File.WriteAllText(PathFor(a),JsonSerializer.Serialize(new{sessionId=id,cliSessionId=Guid.NewGuid(),cwd=root,
+                permissionMode=mode,autoChosenInApp=true,modeBeforePlan="auto"}));
+            check(sync.Sync(targets).Written==2 && Read(b)["permissionMode"]!.GetValue<string>()=="default" &&
+                !Read(b).ContainsKey("autoChosenInApp") && !Read(b).ContainsKey("modeBeforePlan"),
+                "do not inherit Auto from stray metadata or enable unsafe modes for "+mode);
+        }
+    }
     static void CheckSessionModes(Action<bool,string> check,string root)
     {
         var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
@@ -370,6 +460,7 @@ internal static class DesktopChecks
         var targets=Setup(root,profiles);
         CheckEnvironment(check,targets);
         CheckSwitchOwners(check);
+        CheckPermissionModes(check,Path.Combine(root,"permissions"));
         CheckSessionModes(check,Path.Combine(root,"modes"));
         var a=targets[0];var b=targets[1];var c=targets[2];
         const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
