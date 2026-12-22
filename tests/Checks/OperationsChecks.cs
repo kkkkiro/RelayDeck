@@ -20,6 +20,7 @@ internal static class OperationsChecks
         check(saved["KeepInTray"]?.GetValue<bool>()==false && saved["LimitNotifications"]?.GetValue<bool>()==false &&
             saved["BackupDays"]?.GetValue<int>()==0 && saved["BackupMiB"]?.GetValue<int>()==0,
             "legacy preferences and malformed limits never opt in to background operation or pruning");
+        CheckLockedSettings(check,root,settings);
         check(DashboardTray.HideOnClose(true,true,false,false) && !DashboardTray.HideOnClose(false,true,false,false) &&
             !DashboardTray.HideOnClose(true,false,false,false) && !DashboardTray.HideOnClose(true,true,true,false) &&
             !DashboardTray.HideOnClose(true,true,false,true),"tray close is opt-in and never intercepts quit, unavailable tray or update");
@@ -37,6 +38,31 @@ internal static class OperationsChecks
         check(File.Exists(path+".previous") && DiagnosticsLog.Read(root).Contains("settings failed") &&
             new FileInfo(path).Length<128,"rotate the diagnostic log at 128 KiB and preserve the new event");
         Backups(check,root);
+    }
+
+    static void CheckLockedSettings(Action<bool,string> check,string root,string settings)
+    {
+        var prefs=Preferences.Load(root);
+        prefs.BackupDays=90;
+        using(var reader=File.Open(settings,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            var release=new Thread(()=>{Thread.Sleep(40);reader.Dispose();});
+            release.Start();
+            try {prefs.Save(root);}
+            finally {release.Join();}
+        }
+        check(Preferences.Load(root).BackupDays==90,"save preferences after a short Windows reader lock");
+        var before=File.ReadAllBytes(settings);
+        bool refused=false;
+        using(var reader=File.Open(settings,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            prefs.BackupDays=7;
+            try {prefs.Save(root);}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException){refused=true;}
+        }
+        check(refused && File.ReadAllBytes(settings).SequenceEqual(before) &&
+            !Directory.EnumerateFiles(root,"dashboard.json.*.tmp").Any(),
+            "a persistent lock reports failure, preserves saved preferences and leaves no temporary file");
     }
 
     static void Backups(Action<bool,string> check,string root)

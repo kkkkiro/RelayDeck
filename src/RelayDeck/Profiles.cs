@@ -113,7 +113,18 @@ internal sealed class Preferences
         try
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temp, file, true);
+            // A Windows reader without delete sharing can briefly block the atomic
+            // rename with ACCESS_DENIED. Reuse the same complete file for at most
+            // 150 ms, then propagate the original failure to the dashboard.
+            for(int retry=0;;retry++)
+            {
+                try {File.Move(temp,file,true);break;}
+                catch(Exception e) when(retry<4 && (e is IOException or UnauthorizedAccessException) &&
+                    (e.HResult & 0xffff) is 5 or 32 or 33)
+                {
+                    Thread.Sleep(10 << retry);
+                }
+            }
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
