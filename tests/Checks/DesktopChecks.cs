@@ -320,6 +320,67 @@ internal static class DesktopChecks
             new DesktopSessions(root).Sync(targets,false)==new DesktopSessions.Result(1,1,0,0,0),
             "follow two clearHistory rewinds from different previous transcripts");
     }
+    static void CheckLatestConversation(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var (file,parent,child)=Rewind(targets,root,clearHistory:true);
+        string Card(int i)=>Path.Combine(targets[i].Cards,file);
+        string History(int i,Guid id)=>Path.Combine(targets[i].Config,"projects","test",id+".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(History(0,parent))!);
+        File.WriteAllText(History(0,parent),"original continued");
+        File.WriteAllText(History(0,child),"rewound");
+        var stale=File.ReadAllText(Card(1));
+        var rewind=JsonNode.Parse(File.ReadAllText(Card(2)))!;
+        rewind["completedTurns"]=50;
+        rewind["turnOpenAt"]=190;
+        rewind["lastTurnCutShort"]=true;
+        rewind["sessionPermissionUpdates"]=new JsonArray("local");
+        var latest=JsonNode.Parse(stale)!;
+        latest["lastActivityAt"]=300;
+        latest["completedTurns"]=23;
+        File.WriteAllText(Card(0),latest.ToJsonString());
+        File.WriteAllText(Card(2),rewind.ToJsonString());
+        File.SetLastWriteTimeUtc(Card(2),DateTime.UtcNow.AddMinutes(5));
+        var sync=new DesktopSessions(root);
+        check(sync.Sync(targets,false)==new DesktopSessions.Result(1,0,2,0,0) &&
+            File.ReadAllText(Card(2))==rewind.ToJsonString() && !File.Exists(History(2,parent)),
+            "preflight selects the original conversation continued after a rewind without writing");
+        using(var locked=File.Open(Path.Combine(targets[2].Data,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets)==new DesktopSessions.Result(1,0,1,0,1) && File.ReadAllText(Card(2))==rewind.ToJsonString(),
+                "a divergent open profile waits for exit while an older copy catches up");
+        check(sync.Sync(targets,destination:targets[2])==new DesktopSessions.Result(1,1,0,0,1) &&
+            sync.Sync(targets,false)==new DesktopSessions.Result(1,1,0,0,0) && sync.Sync(targets).Written==0,
+            "all accounts converge on the latest activity even when the older branch has more turns and a later file timestamp");
+        var replaced=JsonNode.Parse(File.ReadAllText(Card(2)))!;
+        check(replaced["cliSessionId"]!.GetValue<Guid>()==parent && replaced["lastActivityAt"]!.GetValue<int>()==300 &&
+            replaced["lastAssistantCliSessionId"]!.GetValue<Guid>()==parent && replaced["clearHistory"]==null &&
+            replaced["priorCliSessionIds"]==null && replaced["priorCliSessionLeftAt"]==null &&
+            replaced["turnOpenAt"]==null && replaced["lastTurnCutShort"]==null &&
+            replaced["sessionPermissionUpdates"]![0]!.GetValue<string>()=="local" &&
+            File.ReadAllText(Card(0))==latest.ToJsonString() && File.ReadAllText(History(2,parent))=="original continued" &&
+            File.ReadAllText(History(0,child))=="rewound" &&
+            Directory.EnumerateFiles(Path.Combine(root,"DesktopBackups"),file,SearchOption.AllDirectories)
+                .Count(path=>File.ReadAllText(path)==rewind.ToJsonString())==1,
+            "back up the replaced card, clear stale rewind metadata and keep local permissions and both transcripts");
+
+        foreach(var field in new[]{"lastActivityAt","createdAt","cwd"})
+        {
+            var ambiguous=rewind.DeepClone();
+            if(field=="lastActivityAt")ambiguous[field]=300;
+            else if(field=="createdAt")ambiguous[field]=11;
+            else ambiguous[field]=root+"-other";
+            File.WriteAllText(Card(2),ambiguous.ToJsonString());
+            check(sync.Sync(targets)==new DesktopSessions.Result(1,0,0,1,0,1) && File.ReadAllText(Card(2))==ambiguous.ToJsonString(),
+                "do not guess between different conversations with ambiguous "+field);
+        }
+        rewind["lastActivityAt"]=400;
+        File.WriteAllText(Card(2),rewind.ToJsonString());
+        check(sync.Sync(targets,includeTranscripts:false)==new DesktopSessions.Result(1,1,0,0,2) &&
+            JsonNode.Parse(File.ReadAllText(Card(0)))!["cliSessionId"]!.GetValue<Guid>()==child &&
+            sync.Sync(targets).Shared==1 && File.ReadAllText(History(1,child))=="rewound",
+            "a later turn in the rewound conversation wins on the next sidebar poll");
+    }
     static void CheckTranscripts(Action<bool,string> check,string root,List<DesktopProfile> targets,Guid id)
     {
         var a=targets[0];var b=targets[1];var c=targets[2];
@@ -779,6 +840,7 @@ internal static class DesktopChecks
         check(sync.Sync(targets).Total==0 && File.Exists(PathFor(b)),"never resurrect or propagate a deletion");
         CheckRewind(check,root,targets);
         CheckClearHistory(check,Path.Combine(root,"clear-history"));
+        CheckLatestConversation(check,Path.Combine(root,"latest"));
         File.WriteAllText(Path.Combine(c.Data,"config.json"),"{}");
         check(sync.Sync(targets).Errors>0 && !c.Matches(),"logged-out or replaced account cannot participate");
     }

@@ -23,6 +23,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
     static readonly string[] Progress=["lastActivityAt","lastTurnEdgeAt","lastFocusedAt","completedTurns",
         "lastAssistantUuid","lastAssistantCliSessionId","latestUserFrameAt"];
     static readonly string[] History=["cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges","clearHistory"];
+    static readonly string[] LocalTurnState=["turnOpenAt","lastTurnCutShort","cliSessionIdsLeftSinceAnswer",
+        "outsideTextSinceAnswer","interruptedAwaitingPerson","postTurnSummary","postTurnSummaryFor"];
     static readonly string[] Title=["title","titleSetAtMs","titleSource"];
     static readonly string[] EmptyLists=["remoteMcpServersConfig","sessionPermissionUpdates","alwaysAllowedReasons"];
     static readonly HashSet<string> CopyFields=[..Location,..History,..Progress,..Title,..EmptyLists,"permissionMode","spawnSeed"];
@@ -182,11 +184,17 @@ internal sealed partial class DesktopSessions(string storageRoot)
         return ancestors.Count>0;
     }
 
-    // A rewind keeps the Desktop session ID but moves the active transcript to a new ID.
-    // Only follow the chain ending at the current transcript. A prior ID alone could be a sibling branch.
+    // A rewind can leave two active conversations under the same Desktop session.
+    // Turn counts, title changes and filesystem timestamps cannot order different conversations.
+    static bool HasLatestConversation(Card source,IEnumerable<Card> copies)=>
+        source.Created>0 && !string.IsNullOrWhiteSpace(source.Cwd) &&
+        copies.All(c=>c.Created==source.Created && string.Equals(c.Cwd,source.Cwd,StringComparison.OrdinalIgnoreCase) &&
+            (c.Conversation==source.Conversation || c.Activity>0 && c.Activity<source.Activity));
+
+    // Without a local transcript, keep the existing exception for a proven forward rewind.
     static bool VerifiedRewind(Card source,IEnumerable<Card> copies)
     {
-        if(source.Created<=0 || string.IsNullOrWhiteSpace(source.Cwd) || !Current(source))return false;
+        if(!Current(source))return false;
         using var doc=JsonDocument.Parse(File.ReadAllBytes(source.File));
         var row=doc.RootElement;
         var prior=row.Field("priorCliSessionIds");
@@ -223,8 +231,7 @@ internal sealed partial class DesktopSessions(string storageRoot)
             if(old.Conversation==source.Conversation)continue;
             long leftAt=Number(left,old.Conversation.ToString("D"));
             if(!ancestors.Contains(old.Conversation) || !ids.Contains(old.Conversation) ||
-                old.Created!=source.Created || !string.Equals(old.Cwd,source.Cwd,StringComparison.OrdinalIgnoreCase) ||
-                old.Activity<=0 || old.Activity>=source.Activity || old.Activity>leftAt || leftAt>source.Activity)return false;
+                old.Activity>leftAt || leftAt>source.Activity)return false;
         }
         return Current(source);
     }
@@ -353,13 +360,32 @@ internal sealed partial class DesktopSessions(string storageRoot)
                     errors++;
                     conflicts++;
                 }
-                if(rows.Values.Any(r=>r.Conversation!=newest.Conversation))
+                bool diverged=rows.Values.Any(r=>r.Conversation!=newest.Conversation);
+                if(diverged && !HasLatestConversation(newest,rows.Values))
+                {
+                    Conflict("대화 기록 충돌로 같은 세션인지 또는 어느 대화가 최신인지 확인할 수 없습니다.");
+                    continue;
+                }
+                DesktopTranscripts.Transcript? transcript;
+                try
+                {
+                    // Even a sidebar poll must verify that the winning branch exists before
+                    // replacing a different conversation. Index the projects at most once per scan.
+                    if(diverged)transcripts??=new(targets,token);
+                    transcript=includeTranscripts || diverged ? transcripts?.Resolve(newest.Conversation,newest.Cwd) : null;
+                }
+                catch(Exception e) when(ReadFailure(e))
+                {
+                    Conflict("대화 기록 충돌 또는 접근 오류로 동일한 기록인지 확인할 수 없습니다.");
+                    continue;
+                }
+                if(diverged && transcript==null)
                 {
                     try
                     {
                         if(!VerifiedRewind(newest,rows.Values))
                         {
-                            Conflict("대화 기록 충돌로 되감기 전후의 연결을 확인할 수 없습니다.");
+                            Conflict("최신 대화 파일을 찾을 수 없고 되감기 전후의 연결도 확인할 수 없습니다.");
                             continue;
                         }
                     }
@@ -368,13 +394,6 @@ internal sealed partial class DesktopSessions(string storageRoot)
                         Error(rows.First(pair=>pair.Value==newest).Key,name,"되감기 기록을 읽을 수 없습니다.");
                         continue;
                     }
-                }
-                DesktopTranscripts.Transcript? transcript;
-                try {transcript=transcripts?.Resolve(newest.Conversation,newest.Cwd);}
-                catch(Exception e) when(ReadFailure(e))
-                {
-                    Conflict("대화 기록 충돌 또는 접근 오류로 동일한 기록인지 확인할 수 없습니다.");
-                    continue;
                 }
                 bool complete=true;
                 int before=written;
@@ -387,7 +406,7 @@ internal sealed partial class DesktopSessions(string storageRoot)
                     string failure="대화 기록 파일을 연결할 수 없습니다. 저장 위치와 접근 권한을 확인하세요.";
                     try
                     {
-                        if(transcript!=null && !DesktopTranscripts.Ensure(transcript,target,apply))
+                        if(includeTranscripts && transcript!=null && !DesktopTranscripts.Ensure(transcript,target,apply))
                         {complete=false;Wait(target,name,"대화 기록을 연결합니다.");continue;}
                         if(old!=null && Hidden(old))
                         {
@@ -479,7 +498,12 @@ internal sealed partial class DesktopSessions(string storageRoot)
                 if(field!="clearHistory")Copy(field);
                 else if(incoming[field] is JsonObject history)row[field]=SharedHistory(history);
             }
-            if(old!=null)foreach(var field in Progress)row.Remove(field);
+            if(old!=null)
+            {
+                foreach(var field in Progress)row.Remove(field);
+                // An interrupted turn or summary from the replaced conversation is no longer applicable.
+                foreach(var field in LocalTurnState)row.Remove(field);
+            }
         }
         if(old?.Revision!=source.Revision)
         {

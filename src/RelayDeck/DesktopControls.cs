@@ -173,7 +173,7 @@ public partial class MainWindow
                     return sync.Sync(joined,false,token,destination,separate:separate);
                 },token);
                 if(result.Conflicts!=0)
-                    throw new InvalidOperationException($"세션 {result.Conflicts:N0}개에서 이전 대화와 새 대화의 연결을 확인할 수 없습니다. 해당 기록을 덮어쓰지 않고 계정 전환을 중단했습니다.");
+                    throw new InvalidOperationException($"세션 {result.Conflicts:N0}개의 최신 대화 기록을 확인할 수 없어 계정 전환을 중단했습니다.\n‘세션 관리’에서 해당 세션과 원인을 확인하세요.");
                 if(result.Pending!=0 || result.Errors!=0 || result.Shared!=result.Total)
                     throw new InvalidOperationException($"세션 동기화가 끝나지 않아 계정 전환을 중단했습니다.\n완료 {result.Shared:N0}/{result.Total:N0}개 · 대기 {result.Pending:N0}건 · 오류 {result.Errors:N0}건");
                 desktopStatus=keepOpen ? $"{row.Profile.Label} · 저장된 세션 {result.Shared:N0}개 반영 완료" :

@@ -426,13 +426,23 @@ internal static class RelaySmoke
                     if(window.RunningLabel.Text!="● 실행 중   A, C" || !rows[0].RunningInMode || rows[1].RunningInMode || !rows[2].RunningInMode)
                         throw new Exception("Only the two Desktop owners should be highlighted, got: "+window.RunningLabel.Text);
                     var (file,_,child)=DesktopChecks.Rewind(targets,root,clearHistory:true);
+                    var (fork,parent,_)=DesktopChecks.Rewind(targets,root,clearHistory:true);
+                    string ContinuedHistory(DesktopProfile p)=>Path.Combine(p.Config,"projects","test",parent+".jsonl");
+                    Directory.CreateDirectory(Path.GetDirectoryName(ContinuedHistory(targets[0]))!);
+                    File.WriteAllText(ContinuedHistory(targets[0]),"continued after rewind");
+                    var continued=Path.Combine(targets[0].Cards,fork);
+                    var latest=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(continued))!;
+                    latest["lastActivityAt"]=300;
+                    File.WriteAllText(continued,latest.ToJsonString());
                     rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Wait(()=>File.Exists(Path.Combine(root,"ordered")));
                     await Wait(()=>window.RunningLabel.Text=="");
-                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==3 &&
-                        File.ReadAllText(Path.Combine(d.Cards,file)).Contains(child.ToString())))
+                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==4 &&
+                        File.ReadAllText(Path.Combine(d.Cards,file)).Contains(child.ToString()) &&
+                        System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(d.Cards,fork)))!["cliSessionId"]!.GetValue<Guid>()==parent &&
+                        File.ReadAllText(ContinuedHistory(d))=="continued after rewind"))
                         throw new Exception("target opened before both exits and final sync");
-                    File.WriteAllText(report,"Both old apps exited, final writes and clearHistory rewind reached all profiles before B launched\nPASS\n");
+                    File.WriteAllText(report,"Both old apps exited, final writes, rewind and newest continued conversation reached all profiles before B launched\nPASS\n");
                     app.Shutdown(0);return;
                 }
                 if(window.FindName("TerminalMode") is not RadioButton terminal ||
@@ -806,7 +816,7 @@ internal static class RelaySmoke
             var target=Path.Combine(root,"DesktopProfiles","account2");
             if(name!="B" || !File.Exists(Path.Combine(profile,"auth-confirmed")) ||
                 args.Length!=1 || args[0]!="--user-data-dir="+target ||
-                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=3)return 10;
+                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=4)return 10;
             File.WriteAllText(Path.Combine(root,"ordered"),"");
             return 0;
         }
