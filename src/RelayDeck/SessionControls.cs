@@ -203,6 +203,8 @@ public partial class MainWindow
             settings.Independent.Any(t=>t.ResumedId==current.Id && t.Running()));
         EnableSessionModes(!opening && (terminal || !Syncing));
         ChooseFolder.IsEnabled=!opening;
+        SessionManager.Visibility=terminal ? Visibility.Collapsed : Visibility.Visible;
+        SessionManager.IsEnabled=!opening && !managingDesktop;
         ConnectSession.Visibility=terminal && merge ? Visibility.Visible : Visibility.Collapsed;
         ConnectSession.IsEnabled=terminal && merge && !opening && accounts.Count!=0;
         SessionList.IsEnabled=terminal && merge && !opening && settings.Folder.Length>0;

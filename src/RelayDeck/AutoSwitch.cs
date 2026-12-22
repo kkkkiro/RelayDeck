@@ -136,6 +136,7 @@ public partial class MainWindow
             if(accounts.FirstOrDefault(r=>r.Profile==p) is {Busy:false,SigningIn:false} row)
             {
                 row.Update(data,Now);
+                RecordUsage(row);
                 Repaint();
             }
             return (p,data);

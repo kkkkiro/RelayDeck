@@ -20,6 +20,7 @@ internal static class Program
     {
         try
         {
+            if (UpdateChecks.Probe(args) is int result) return result;
             if(args is [_] && BrowserLogin.ForwardIfRequested(args))return 0;
             if(args is ["--relay-event",var nonce])
             {
@@ -116,7 +117,10 @@ internal static class Program
                 }
                 return 0;
             }
+            if(args is ["operations"]) { OperationsChecks.Run(Assert);return 0; }
             Evaluate();
+            OperationsChecks.Run(Assert);
+            UsageChecks.Run(Assert);
             ResetWebChecks.Run(Assert);
             UpdateChecks.Run(Assert);
             ActivityChecks();
@@ -606,6 +610,10 @@ internal static class Program
             }
             var win=new MainWindow(settings,true);
             win.Preview(rows[..number],t,file is "preview" or "terminal" ? settings.Profiles[2].Directory : null);
+            if(file=="preview")
+                Assert(win.Rows.Children.Cast<AccountRow>().Single(r=>r.Recommended).Profile==settings.Profiles[2] &&
+                    win.UsageHistory.IsEnabled && win.SessionManager.Visibility==Visibility.Visible,
+                    "a single eligible recommended account and direct access to usage and session management");
             Assert(win.Rows.Children.Cast<AccountRow>().All(r=>r.MergeSessions.IsChecked==settings.Merges(r.Profile,settings.TerminalMode)
                 && r.AccountSessions.IsChecked!=r.MergeSessions.IsChecked) &&
                 (win.ConnectSession.Visibility==Visibility.Visible)==(settings.TerminalMode && settings.Profiles.Any(settings.MergeTerminal)),

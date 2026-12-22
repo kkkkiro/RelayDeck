@@ -21,7 +21,7 @@ public partial class MainWindow
 
     Task SyncDesktop()
     {
-        if(settings.TerminalMode || Syncing || switchingDesktop)return desktopTask??Task.CompletedTask;
+        if(settings.TerminalMode || Syncing || switchingDesktop || managingDesktop)return desktopTask??Task.CompletedTask;
         return desktopTask=RefreshDesktop();
     }
 
@@ -46,6 +46,7 @@ public partial class MainWindow
                     });
                     if(closed.IsCancellationRequested)return;
                     int count=matches.Length;
+                    if(result.Errors>0)DiagnosticsLog.Record(storageRoot,"desktop",result.Conflicts>0 ? "conflict" : "failed");
                     desktopStatus=members.Length==0 ? AccountDesktopHint :
                         count!=profiles.Length ? $"Desktop 연결 {count}/{profiles.Length}개 · 계정과 조직을 확인하세요." :
                         result.Conflicts>0 ? $"Desktop Code 세션 {result.Conflicts:N0}개에서 대화 기록 충돌" :
@@ -57,6 +58,7 @@ public partial class MainWindow
                 catch(OperationCanceledException) when(closed.IsCancellationRequested){return;}
                 catch(Exception)
                 {
+                    DiagnosticsLog.Record(storageRoot,"desktop","check-failed");
                     desktopStatus="Desktop 프로필과 세션 폴더 접근 권한을 확인하세요.";
                 }
                 matchedProfiles=profiles;
@@ -72,7 +74,7 @@ public partial class MainWindow
 
     async Task OpenDesktop(AccountRow row,bool keepOpen=false)
     {
-        if(settings.TerminalMode || row.Who is not {} user || row.Launching || row.SigningIn || opening || !accounts.Contains(row))return;
+        if(settings.TerminalMode || row.Who is not {} user || row.Launching || row.SigningIn || opening || managingDesktop || !accounts.Contains(row))return;
         row.Launching=opening=switchingDesktop=true;
         Sessions();
         try
@@ -110,6 +112,34 @@ public partial class MainWindow
             Validate();
             if(!keepOpen && targets.Any(d=>d.Open))
             {
+                SessionHint.Text="기존 창을 유지하며 세션 충돌 확인 중…";
+                // Pending changes are expected until the old window releases its lock.
+                // Never let an unreadable source or a known conflict trigger an exit.
+                var problem=await Task.Run(()=>
+                {
+                    var sync=new DesktopSessions(storageRoot);
+                    try
+                    {
+                        if(!share)sync.UseAccount(targets,desktop,token,apply:false);
+                        else
+                        {
+                            var joined=Participants(targets,members);
+                            var check=sync.Sync(joined,false,token,separate:targets.Except(joined).ToArray());
+                            if(check.Errors>0)return (int?)check.Conflicts;
+                        }
+                        return null;
+                    }
+                    catch(Exception e) when(DesktopProfile.FileError(e) || e is InvalidDataException or InvalidOperationException)
+                    {return 0;}
+                },token);
+                Validate();
+                if(problem!=null)
+                {
+                    DiagnosticsLog.Record(storageRoot,"desktop",problem>0 ? "conflict" : "check-failed");
+                    desktopStatus=(problem>0 ? $"세션 {problem:N0}개의 대화 기록 충돌" : "세션 확인 오류")+"로 기존 창을 유지했습니다. ‘세션 관리’에서 확인하세요.";
+                    if(DesktopExecutable==null)Warn(desktopStatus);
+                    return;
+                }
                 if(SessionActivity.Discover(profiles).Any(s=>s.Desktop && s.Working) &&
                     System.Windows.MessageBox.Show(this,"진행 중인 Desktop 작업이 중단될 수 있습니다. 기존 앱을 종료하고 계정을 전환할까요?",
                     "Claude Desktop",System.Windows.MessageBoxButton.YesNo,System.Windows.MessageBoxImage.Warning,
@@ -165,8 +195,8 @@ public partial class MainWindow
             }
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested){ }
-        catch(InvalidOperationException ex) when(DesktopExecutable==null){Warn(ex.Message);}
-        catch(Exception) when(DesktopExecutable==null){Warn("Claude Desktop을 전환하지 못했습니다. 기존 창의 종료 상태와 계정 로그인을 확인하세요.");}
+        catch(InvalidOperationException ex) when(DesktopExecutable==null){DiagnosticsLog.Record(storageRoot,"desktop","blocked");Warn(ex.Message);}
+        catch(Exception) when(DesktopExecutable==null){DiagnosticsLog.Record(storageRoot,"desktop","launch-failed");Warn("Claude Desktop을 전환하지 못했습니다. 기존 창의 종료 상태와 계정 로그인을 확인하세요.");}
         finally
         {
             row.Launching=opening=switchingDesktop=false;

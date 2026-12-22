@@ -282,6 +282,32 @@ internal sealed partial class Dialog : Window
         auto.Click+=(_,_)=>UpdateChoices();
         UpdateChoices();
         relayGroup.Children.Add(panel);
+        d.body.Children.Add(Caption("Windows 알림 및 백그라운드 실행"));
+        CheckBox Toggle(string text,bool enabled)
+        {
+            var box=new CheckBox {Content=text,IsChecked=enabled,Margin=new Thickness(0,4,0,5),
+                Padding=new Thickness(5,0,0,0),VerticalContentAlignment=VerticalAlignment.Center};
+            d.body.Children.Add(box);
+            return box;
+        }
+        var notify=Toggle("잔여 한도가 20%, 10%, 5%에 도달하면 알림",current.LimitNotifications);
+        var tray=Toggle("창을 닫아도 작업 표시줄 알림 영역에서 계속 실행",current.KeepInTray);
+        d.body.Children.Add(Info("트레이 아이콘을 누르면 창이 다시 열립니다. 완전히 종료하려면 아이콘을 우클릭하고 ‘종료’를 선택하세요."));
+        d.body.Children.Add(Caption("Desktop 세션 백업 자동 정리"));
+        var limits=new System.Windows.Controls.Primitives.UniformGrid {Columns=2,Rows=1};
+        ComboBox Limit(string label,int[] values,int selected,string unit)
+        {
+            var list=new ComboBox {Height=35,Padding=new Thickness(8,5,8,5),Margin=new Thickness(0,0,6,0)};
+            System.Windows.Automation.AutomationProperties.SetName(list,label);
+            foreach(int n in values)list.Items.Add(n==0 ? label+" 제한 없음" : $"{label} {n:N0}{unit}");
+            list.SelectedIndex=Math.Max(0,Array.IndexOf(values,selected));
+            limits.Children.Add(list);
+            return list;
+        }
+        var days=Limit("기간",Preferences.DayOptions,current.BackupDays,"일");
+        var size=Limit("용량",Preferences.SizeOptions,current.BackupMiB," MiB");
+        d.body.Children.Add(limits);
+        d.body.Children.Add(Info("제한을 설정하면 오래된 백업부터 자동 삭제합니다. 계정별로 각 세션의 최신 백업을 남기므로 설정한 용량을 초과할 수 있습니다."));
         d.body.Children.Add(Caption("Claude Code 실행 파일"));
         var row=new DockPanel();
         var find=new Button {Content="찾기",Margin=new Thickness(8,0,0,0)};
@@ -304,6 +330,10 @@ internal sealed partial class Dialog : Window
             if(custom!="" && (Claude.Resolve(custom)==null || !Path.GetFileName(custom).Equals("claude.exe",StringComparison.OrdinalIgnoreCase)))
             {d.problem.Text="설치된 claude.exe 파일의 전체 경로를 확인하세요.";return;}
             current.Interval=options[selector.SelectedIndex];
+            current.KeepInTray=tray.IsChecked==true;
+            current.LimitNotifications=notify.IsChecked==true;
+            current.BackupDays=Preferences.DayOptions[days.SelectedIndex];
+            current.BackupMiB=Preferences.SizeOptions[size.SelectedIndex];
             current.ShowRemainingTime=remaining.IsChecked==true;
             current.ShowUsed=used.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;

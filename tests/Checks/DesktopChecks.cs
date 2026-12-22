@@ -156,7 +156,7 @@ internal static class DesktopChecks
         return DesktopProfile.Find(profiles,home,others);
     }
     // Two profiles still point at the transcript before Desktop rewound the third.
-    internal static (string File,Guid Parent,Guid Child) Rewind(List<DesktopProfile> targets,string root)
+    internal static (string File,Guid Parent,Guid Child) Rewind(List<DesktopProfile> targets,string root,bool clearHistory=false)
     {
         var id="local_"+Guid.NewGuid();
         var parent=Guid.NewGuid();
@@ -166,13 +166,22 @@ internal static class DesktopChecks
                 recordKind="ccd",sessionId=id,cliSessionId=parent,cwd=root,createdAt=10,lastActivityAt=101,
                 completedTurns=12,lastAssistantCliSessionId=parent,permissionMode="default",title="original"
             }));
-        File.WriteAllText(Path.Combine(targets[2].Cards,id+".json"),JsonSerializer.Serialize(new {
+        var latest=JsonSerializer.SerializeToNode(new {
             recordKind="ccd",sessionId=id,cliSessionId=child,cwd=root,createdAt=10,lastActivityAt=200,
             completedTurns=5,lastAssistantCliSessionId=child,permissionMode="acceptEdits",title="continued",
             priorCliSessionIds=new[]{parent},priorCliSessionLeftAt=new Dictionary<Guid,long>{{parent,110}},
-            rewindEdges=new[]{new{id=Guid.NewGuid(),parent,child,at=100,forkPoint=Guid.NewGuid(),cwd=root}},
             spawnSeed=new{localOnly=true}
-        }));
+        })!.AsObject();
+        if(clearHistory)
+        {
+            var previous=Guid.NewGuid();
+            latest["clearHistory"]=JsonSerializer.SerializeToNode(new{
+                left=new[]{new{id=previous,cliSessionId=parent,title="original",folder=root,boxAfterAnswer=true}},
+                current=new{id=Guid.NewGuid(),parent=previous,clearedAt=110,byRewind=true}
+            });
+        }
+        else latest["rewindEdges"]=JsonSerializer.SerializeToNode(new[]{new{id=Guid.NewGuid(),parent,child,at=100,forkPoint=Guid.NewGuid(),cwd=root}});
+        File.WriteAllText(Path.Combine(targets[2].Cards,id+".json"),latest.ToJsonString());
         return (id+".json",parent,child);
     }
 
@@ -232,6 +241,84 @@ internal static class DesktopChecks
         check(sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,2) &&
             JsonNode.Parse(File.ReadAllText(PathFor(0)))!["cliSessionId"]!.GetValue<Guid>()==next &&
             sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,0),"follow multiple rewinds once without rewriting the same records");
+    }
+    static void CheckClearHistory(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var (file,parent,child)=Rewind(targets,root,clearHistory:true);
+        string PathFor(int i)=>Path.Combine(targets[i].Cards,file);
+        var original=JsonNode.Parse(File.ReadAllText(PathFor(0)))!.AsObject();
+        original["rewindEdges"]=new JsonArray(new JsonObject{["parent"]=Guid.NewGuid(),["child"]=parent});
+        File.WriteAllText(PathFor(0),original.ToJsonString());
+        File.WriteAllText(PathFor(1),original.ToJsonString());
+        var latest=JsonNode.Parse(File.ReadAllText(PathFor(2)))!.AsObject();
+        var history=latest["clearHistory"]!.DeepClone();
+        latest["clearHistory"]!["left"]![0]!["sessionPermissionUpdates"]=new JsonArray("private");
+        latest["clearHistory"]!["current"]!["spawnSeed"]=new JsonObject{["secret"]=true};
+        foreach(var field in new[]{"byRewind","parent","duplicate","folder","cliSessionId","head","clearedAt","late edit","cycle","sibling","edges"})
+        {
+            var invalid=latest.DeepClone();
+            var head=invalid["clearHistory"]!["current"]!;
+            var left=invalid["clearHistory"]!["left"]!.AsArray();
+            switch(field)
+            {
+                case "byRewind": head[field]=false;break;
+                case "parent": head[field]=parent;break; // CLI IDs are not history entry IDs.
+                case "duplicate": left.Add(left[0]!.DeepClone());break;
+                case "folder": left[0]![field]=root+"-other";break;
+                case "cliSessionId": left[0]![field]=child;break;
+                case "head": head["cliSessionId"]=parent;break;
+                case "clearedAt": head[field]=111;break;
+                case "late edit": head["clearedAt"]=100;invalid["priorCliSessionLeftAt"]![parent.ToString()]=100;break;
+                case "cycle": head["id"]=head["parent"]!.DeepClone();break;
+                case "sibling":
+                    var other=Guid.NewGuid();
+                    var sibling=Guid.NewGuid();
+                    head["parent"]=other;
+                    left.Add(new JsonObject{["id"]=other,["cliSessionId"]=sibling,["folder"]=root});
+                    invalid["priorCliSessionIds"]!.AsArray().Add(sibling);
+                    invalid["priorCliSessionLeftAt"]![sibling.ToString()]=110;
+                    break;
+                case "edges": invalid["rewindEdges"]=original["rewindEdges"]!.DeepClone();break;
+            }
+            File.WriteAllText(PathFor(2),invalid.ToJsonString());
+            var result=new DesktopSessions(root).Sync(targets);
+            check(result==new DesktopSessions.Result(1,0,0,1,0,1) && File.ReadAllText(PathFor(0))==original.ToJsonString() &&
+                File.ReadAllText(PathFor(1))==original.ToJsonString(),"reject ambiguous clearHistory rewind: "+field);
+        }
+        File.WriteAllText(PathFor(2),latest.ToJsonString());
+        var sync=new DesktopSessions(root);
+        check(sync.Sync(targets,false)==new DesktopSessions.Result(1,0,2,0,0) &&
+            sync.Sync(targets,destination:targets[0])==new DesktopSessions.Result(1,1,0,0,1),
+            "recognize a Desktop rewind recorded only in clearHistory and update the selected account");
+        var copy=JsonNode.Parse(File.ReadAllText(PathFor(0)))!.AsObject();
+        check(copy["cliSessionId"]!.GetValue<Guid>()==child && !copy.ContainsKey("rewindEdges") &&
+            JsonNode.DeepEquals(copy["clearHistory"],history) && copy["permissionMode"]!.GetValue<string>()=="default" &&
+            File.ReadAllText(PathFor(1))==original.ToJsonString() && File.ReadAllText(PathFor(2))==latest.ToJsonString(),
+            "replace stale rewind metadata together with the head and keep local settings");
+        check(new DesktopSessions(root).Sync(targets.Take(2))==new DesktopSessions.Result(1,1,0,0,1) &&
+            sync.Sync(targets,false)==new DesktopSessions.Result(1,1,0,0,0) &&
+            Directory.EnumerateFiles(Path.Combine(root,"DesktopBackups"),file,SearchOption.AllDirectories)
+                .Count(path=>File.ReadAllText(path)==original.ToJsonString())==2,
+            "resume a partial clearHistory sync without the source and back up both previous records");
+        File.WriteAllText(PathFor(0),original.ToJsonString());
+        var next=Guid.NewGuid();
+        var middle=history["current"]!.DeepClone();
+        middle["cliSessionId"]=child;
+        middle["folder"]=root;
+        history["left"]!.AsArray().Add(middle);
+        history["current"]=new JsonObject{["id"]=Guid.NewGuid(),["parent"]=middle["id"]!.DeepClone(),["clearedAt"]=210,["byRewind"]=true};
+        latest["clearHistory"]=history;
+        latest["cliSessionId"]=next;
+        latest["lastAssistantCliSessionId"]=next;
+        latest["lastActivityAt"]=230;
+        latest["priorCliSessionIds"]!.AsArray().Add(child);
+        latest["priorCliSessionLeftAt"]![child.ToString()]=210;
+        File.WriteAllText(PathFor(2),latest.ToJsonString());
+        check(sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,2) &&
+            new DesktopSessions(root).Sync(targets,false)==new DesktopSessions.Result(1,1,0,0,0),
+            "follow two clearHistory rewinds from different previous transcripts");
     }
     static void CheckTranscripts(Action<bool,string> check,string root,List<DesktopProfile> targets,Guid id)
     {
@@ -330,6 +417,8 @@ internal static class DesktopChecks
             !Read(a)["autoChosenInApp"]!.GetValue<bool>() && Read(b)["permissionMode"]!.GetValue<string>()=="default" &&
             Read(b)["sessionPermissionUpdates"]![0]!.GetValue<string>()=="target grant",
             "keep explicit Manual selections and local grants when syncing newer progress");
+        // Test a pre-tracking installation. Reverting a tracked copy to Manual is a local choice.
+        sync=new DesktopSessions(Path.Combine(root,"legacy-conflict"));
         File.WriteAllText(PathFor(b),legacy);
         check(sync.Sync([c,a,b],destination:b).Written==1 && Read(b)["permissionMode"]!.GetValue<string>()=="default" &&
             sync.Sync([a,c,b]).Written==0,"conflicting current choices cannot promote a third account to Auto by list order");
@@ -366,6 +455,179 @@ internal static class DesktopChecks
                 !Read(b).ContainsKey("autoChosenInApp") && !Read(b).ContainsKey("modeBeforePlan"),
                 "do not inherit Auto from stray metadata or enable unsafe modes for "+mode);
         }
+    }
+    static void CheckModeTracking(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var a=targets[0];var b=targets[1];var c=targets[2];
+        string id="local_"+Guid.NewGuid();
+        string PathFor(DesktopProfile p)=>Path.Combine(p.Cards,id+".json");
+        JsonObject Read(DesktopProfile p)=>JsonNode.Parse(File.ReadAllBytes(PathFor(p)))!.AsObject();
+        void Save(DesktopProfile p,JsonObject row)=>File.WriteAllText(PathFor(p),row.ToJsonString());
+        string Mode(DesktopProfile p)=>Read(p)["permissionMode"]!.GetValue<string>();
+        var source=JsonSerializer.SerializeToNode(new{sessionId=id,cliSessionId=Guid.NewGuid(),cwd=root,title="private title",
+            lastActivityAt=1,completedTurns=1,permissionMode="default"})!.AsObject();
+        Save(a,source);
+        var sync=new DesktopSessions(root);
+        string tracking=Path.Combine(root,"DesktopSessionModes.json");
+        check(sync.Sync(targets,false).Pending==2 && !File.Exists(tracking) && sync.Sync(targets).Written==2,
+            "initialize mode tracking only on apply");
+        var local=Read(b);
+        local["permissionMode"]="auto";
+        local["autoChosenInApp"]=true;
+        Save(b,local);
+        sync=new DesktopSessions(root);
+        check(sync.Sync([b,c,a]).Written==0 && File.ReadAllText(PathFor(b))==local.ToJsonString() && Mode(c)=="default" &&
+            File.ReadAllText(PathFor(a))==source.ToJsonString(),"preserve a mode-only Auto choice on a fresh copy after restart");
+        check(File.Exists(tracking) && !File.ReadAllText(tracking).Contains("private title") &&
+            !File.ReadAllText(tracking).Contains(JsonSerializer.Serialize(root)),
+            "mode tracking contains no conversation label or working directory");
+        source["lastActivityAt"]=2;
+        source["permissionMode"]="plan";
+        source["modeBeforePlan"]="auto";
+        source["autoChosenInApp"]=true;
+        Save(a,source);
+        check(sync.Sync(targets).Written==2 && Mode(b)=="auto" && Read(b)["lastActivityAt"]!.GetValue<int>()==2 &&
+            Mode(c)=="plan","sync progress while preserving a local Auto choice and updating an unused copy");
+        source["lastActivityAt"]=3;
+        source["modeBeforePlan"]="default";
+        Save(a,source);
+        check(sync.Sync(targets).Written==2 && Read(c)["modeBeforePlan"]!.GetValue<string>()=="default" && Mode(b)=="auto",
+            "keep Plan metadata in step on an unused copy");
+        id="local_"+Guid.NewGuid();
+        source["sessionId"]=id;
+        source["cliSessionId"]=Guid.NewGuid();
+        Save(a,source);
+        check(sync.Sync(targets).Written==2,"create two unused Plan copies");
+        source["modeBeforePlan"]="auto";
+        Save(a,source);
+        check(sync.Sync([b,c,a]).Written==2 && Read(c)["modeBeforePlan"]!.GetValue<string>()=="auto",
+            "propagate only modeBeforePlan without another turn");
+        source["autoChosenInApp"]=false;
+        Save(a,source);
+        check(sync.Sync(targets).Written==2 && !Read(c)["autoChosenInApp"]!.GetValue<bool>(),
+            "propagate only autoChosenInApp without another turn");
+        source.Remove("modeBeforePlan");
+        Save(a,source);
+        check(sync.Sync(targets).Written==2 && !Read(c).ContainsKey("modeBeforePlan"),
+            "clear removed Plan metadata on untouched copies");
+        local=Read(b);
+        local["autoChosenInApp"]=true;
+        Save(b,local);
+        var used=Read(c);
+        used["modeBeforePlan"]="default";
+        Save(c,used);
+        source["permissionMode"]="default";
+        source.Remove("modeBeforePlan");
+        source.Remove("autoChosenInApp");
+        source["lastActivityAt"]=4;
+        Save(a,source);
+        check(new DesktopSessions(root).Sync(targets).Written==2 && Mode(b)=="plan" && Mode(c)=="plan" &&
+            Read(b)["autoChosenInApp"]!.GetValue<bool>() && Read(c)["modeBeforePlan"]!.GetValue<string>()=="default",
+            "preserve independently edited Plan metadata on both copies");
+        id="local_"+Guid.NewGuid();
+        source["sessionId"]=id;
+        source["cliSessionId"]=Guid.NewGuid();
+        source["permissionMode"]="auto";
+        Save(a,source);
+        sync.Sync(targets);
+        local=Read(b);
+        local["permissionMode"]="default";
+        Save(b,local);
+        used=Read(c);
+        used["completedTurns"]=2;
+        Save(c,used);
+        sync.Sync(targets);
+        source["permissionMode"]="plan";
+        source["lastActivityAt"]=5;
+        Save(a,source);
+        check(new DesktopSessions(root).Sync(targets).Errors==0 && Mode(b)=="default" && Mode(c)=="auto",
+            "do not override a tracked bare Manual edit or a copy that already took another turn");
+        id="local_"+Guid.NewGuid();
+        source["sessionId"]=id;
+        source["cliSessionId"]=Guid.NewGuid();
+        Save(a,source);
+        sync.Sync(targets);
+        sync.ProtectMode(b,id+".json");
+        source["permissionMode"]="auto";
+        source["lastActivityAt"]=6;
+        Save(a,source);
+        check(new DesktopSessions(root).Sync(targets).Written==2 && Mode(b)=="plan" && Mode(c)=="auto",
+            "a restored copy keeps its chosen mode across restarts");
+        File.WriteAllText(tracking,"{");
+        var previous=File.ReadAllText(PathFor(c));
+        source["permissionMode"]="default";
+        Save(a,source);
+        check(sync.Sync(targets).Errors>0 && sync.Issues.Any(i=>i.Name=="") && File.ReadAllText(PathFor(c))==previous &&
+            File.ReadAllText(tracking)=="{","fail closed on unreadable mode tracking without replacing the damaged file");
+    }
+    static void CheckIncrementalSync(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var a=targets[0];var b=targets[1];var c=targets[2];
+        var sync=new DesktopSessions(root);
+        string Add()
+        {
+            string id="local_"+Guid.NewGuid();
+            File.WriteAllText(Path.Combine(a.Cards,id+".json"),JsonSerializer.Serialize(new{
+                sessionId=id,cliSessionId=Guid.NewGuid(),permissionMode="default",lastActivityAt=1}));
+            return id+".json";
+        }
+        string one=Add(),two=Add();
+        string first=Path.Combine(a.Cards,one),copy=Path.Combine(b.Cards,one),other=Path.Combine(b.Cards,two);
+        DesktopSessions.Result Poll()=>sync.Sync([a,b],includeTranscripts:false);
+        using(var locked=File.Open(Path.Combine(b.Data,"lockfile"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+        {
+            check(Poll().Pending==2 && sync.Issues.Count==2 && sync.Issues.All(i=>i.Target==b && i.Pending &&
+                (i.Name==one || i.Name==two) && i.Reason.Contains("Desktop") && !i.Reason.Contains(root)) &&
+                Poll().Pending==2,"repeat lock issues with the blocked account and no file path");
+            sync.UseAccount(targets,b,apply:false);
+        }
+        check(sync.Sync([a,b],onlyName:one).Written==1 && File.Exists(copy) && !File.Exists(other) && sync.Issues.Count==0,
+            "retry only one selected session after unlocking and clear stale issues");
+        check(Poll().Written==1 && Poll().Shared==2 && Poll().Shared==2 && sync.ReusedGroups==2,
+            "reuse only fully synchronized groups during periodic scans");
+        File.WriteAllText(first,File.ReadAllText(first).Replace("\"lastActivityAt\":1","\"lastActivityAt\":222"));
+        check(Poll().Written==1 && sync.ReusedGroups==1 && File.ReadAllText(copy).Contains("\"lastActivityAt\":222"),
+            "a changed source invalidates just its own group");
+        string marker=Path.Combine(a.Cards,"deleted_"+one[6..^5]);
+        File.WriteAllText(marker,"1");
+        check(Poll().Total==1 && sync.Sync([a,b],onlyName:one).Total==0,
+            "respect deletion markers even in a cached group and on a one-session retry");
+        File.Delete(marker);
+        check(Poll().Shared==2 && sync.Sync(targets,includeTranscripts:false).Written==2 &&
+            File.Exists(Path.Combine(c.Cards,one)),"refresh the merged set after member changes");
+        sync.UseAccount(targets,b,apply:false);
+        check(File.Exists(copy) && File.Exists(other),"an account-only preflight never hides a record");
+        sync.Sync(targets,includeTranscripts:false);
+        check(sync.Sync(targets,includeTranscripts:false).Shared==2 && sync.ReusedGroups==2,
+            "warm the periodic cache before testing matching file metadata");
+        var stamp=File.GetLastWriteTimeUtc(first);
+        string original=File.ReadAllText(first);
+        File.WriteAllText(first,original.Replace("222}","333}"));
+        File.SetLastWriteTimeUtc(first,stamp);
+        check(sync.Sync(targets,false,includeTranscripts:false).Pending==2 && sync.ReusedGroups==0 &&
+            !File.ReadAllText(copy).Contains("333}"),"preflight bypasses cached file metadata without writing");
+        File.WriteAllText(first,original.Replace("222}","444}"));
+        File.SetLastWriteTimeUtc(first,stamp);
+        check(sync.Sync(targets).Written==2 && File.ReadAllText(copy).Contains("444}"),
+            "switch verification re-reads the files even for matching size and timestamp");
+        File.WriteAllText(first,"{");
+        check(Poll().Errors==1 && sync.Issues.Single() is {Pending:false} issue && issue.Target==a && issue.Name==one &&
+            !issue.Reason.Contains(root) && !issue.Reason.Contains(one),"attribute malformed cards without leaking exception text");
+        check(Poll().Errors==1 && sync.ReusedGroups==1,"retry a broken session while reusing a healthy group");
+        File.WriteAllText(first,original);
+        File.WriteAllText(copy,File.ReadAllText(copy).Replace(JsonNode.Parse(original)!["cliSessionId"]!.GetValue<string>(),Guid.NewGuid().ToString()));
+        string index=Path.Combine(root,"DesktopSessionModes.json");
+        var previous=File.ReadAllText(index);
+        check(Poll().Conflicts==1 && sync.Issues.Any(i=>i.Name==one && !i.Pending && i.Reason.Contains("충돌")) &&
+            File.ReadAllText(index)==previous && sync.Sync([a,b],onlyName:two).Shared==1 && sync.Issues.Count==0,
+            "leave mode tracking untouched on a conflict and isolate a selected retry");
+        File.WriteAllText(Path.Combine(a.Data,"config.json"),"{}");
+        check(Poll().Errors==1 && sync.Issues.Single() is {Pending:false,Name:""} folder && folder.Target==a,
+            "an invalid account is reported at profile level");
     }
     static void CheckSessionModes(Action<bool,string> check,string root)
     {
@@ -461,6 +723,8 @@ internal static class DesktopChecks
         CheckEnvironment(check,targets);
         CheckSwitchOwners(check);
         CheckPermissionModes(check,Path.Combine(root,"permissions"));
+        CheckModeTracking(check,Path.Combine(root,"tracking"));
+        CheckIncrementalSync(check,Path.Combine(root,"incremental"));
         CheckSessionModes(check,Path.Combine(root,"modes"));
         var a=targets[0];var b=targets[1];var c=targets[2];
         const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
@@ -514,6 +778,7 @@ internal static class DesktopChecks
         File.WriteAllText(Path.Combine(a.Cards,"deleted_"+id),"1");
         check(sync.Sync(targets).Total==0 && File.Exists(PathFor(b)),"never resurrect or propagate a deletion");
         CheckRewind(check,root,targets);
+        CheckClearHistory(check,Path.Combine(root,"clear-history"));
         File.WriteAllText(Path.Combine(c.Data,"config.json"),"{}");
         check(sync.Sync(targets).Errors>0 && !c.Matches(),"logged-out or replaced account cannot participate");
     }

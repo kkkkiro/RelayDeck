@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     internal string? DesktopExecutable { get; init; }
     readonly string? testRoot;
     readonly DesktopSessions desktopSessions;
+    readonly UsageInsights insights;
     int active;
     bool updating;
     DateTimeOffset? last;
@@ -37,6 +38,7 @@ public partial class MainWindow : Window
         storageRoot=dataRoot??Preferences.Root;
         testRoot=dataRoot;
         desktopSessions=new(storageRoot);
+        insights=new(preview && dataRoot==null ? Path.Combine(Path.GetTempPath(),"RelayDeck-preview-"+Guid.NewGuid().ToString("N")) : storageRoot);
         InitializeComponent();
         var area=SystemParameters.WorkArea;
         scale=preview ? 1 : Math.Min(1,Math.Min((area.Width-24)/970,(area.Height-55)/485));
@@ -54,7 +56,10 @@ public partial class MainWindow : Window
         UpdateLabels(Now);
         if (preview) return;
         Loaded+=async (_,_)=>{
+            if(sessionClock.IsEnabled)return;
             clock.Start();CheckSessions();sessionClock.Start();
+            StartTray();
+            ScheduleCleanup();
             if(testRoot==null)_=CheckRelease(false);
             await Connect();
         };
@@ -62,8 +67,8 @@ public partial class MainWindow : Window
         Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
         clock.Tick+=async (_,_)=>{
             var now=Now;
-            foreach(var r in accounts) r.Paint(now,settings.ShowRemainingTime,settings.ShowUsed);
-            UpdateLabels(now);
+            Repaint();
+            ScheduleCleanup();
             if(settings.Interval==0 || updating || active!=0 || cli==null || connectingResets) return;
             bool expired=accounts.Any(r=>r.Limits.Any(v=>v.Expired(now)));
             if(now>=nextRefresh || (expired && lastAttempt is {} t && now-t>TimeSpan.FromMinutes(1))) await RefreshAll();
@@ -127,6 +132,7 @@ public partial class MainWindow : Window
             m.Items.Add(new Separator());
         }
         Item("한도 새로고침",async ()=>await Fetch(r),ready && cli!=null);
+        Item("사용량 추이…",()=>insights.Show(this,accounts.ToArray(),r));
         if(ResetWeb.Key(r.Profile,r.Who) is {} key)
         {
             bool linked=settings.ResetWebProfiles.Contains(key);
@@ -172,7 +178,7 @@ public partial class MainWindow : Window
     void Save()
     {
         try { settings.Save(storageRoot); saved=true; }
-        catch { saved=false; Warn("변경 사항을 저장할 수 없습니다. 다음 실행에 적용되지 않습니다.\n"+storageRoot); }
+        catch { saved=false; DiagnosticsLog.Record(storageRoot,"settings","failed"); Warn("변경 사항을 저장할 수 없습니다. 다음 실행에 적용되지 않습니다.\n"+storageRoot); }
         UpdateLabels(Now);
     }
 
@@ -194,11 +200,15 @@ public partial class MainWindow : Window
         return true;
     }
 
-    void Repaint()
+    void UsageHistoryClick(object sender,RoutedEventArgs e)=>insights.Show(this,accounts.ToArray());
+    void Repaint(DateTimeOffset? at=null)
     {
-        var now=Now;
+        var now=at??Now;
+        var best=insights.Recommend(accounts,now);
         foreach(var r in accounts)
         {
+            r.Recommended=r==best;
+            r.Forecast=insights.Forecast(r,now);
             r.Duplicate=r.Who is {Email.Length:>0} id && accounts.Any(a=>a!=r && a.Who==id);
             r.Paint(now,settings.ShowRemainingTime,settings.ShowUsed);
         }
@@ -215,6 +225,7 @@ public partial class MainWindow : Window
         bool processing=active!=0||updating;
         UpdateResetButton(processing);
         Refresh.IsEnabled=!processing && accounts.Count!=0;
+        UsageHistory.IsEnabled=accounts.Count!=0;
         Settings.IsEnabled=!processing && !accounts.Any(r=>r.SigningIn||r.Launching);
         Add.IsEnabled=!updating && !opening;
         ClockLabel.Text="PC 현지 시각  " + now.LocalDateTime.ToString("M'/'d  HH:mm");
@@ -300,6 +311,7 @@ public partial class MainWindow : Window
                     result=await DesktopResets.Supplement(r.Profile,result,closed.Token);
                 if(!accounts.Contains(r)) return;
                 r.Update(result,Now);
+                RecordUsage(r);
                 last=Now;
             }
             finally {slots.Release();}
@@ -369,8 +381,8 @@ public partial class MainWindow : Window
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException)
-        { Warn(ex.Message); }
-        catch { Warn("Claude Code를 실행하지 못했습니다. 계정, 작업 폴더 및 CLI 경로를 확인하세요."); }
+        { DiagnosticsLog.Record(storageRoot,"terminal","blocked"); Warn(ex.Message); }
+        catch { DiagnosticsLog.Record(storageRoot,"terminal","launch-failed"); Warn("Claude Code를 실행하지 못했습니다. 계정, 작업 폴더 및 CLI 경로를 확인하세요."); }
         finally
         {
             r.Launching=false;
@@ -391,6 +403,8 @@ public partial class MainWindow : Window
         else CancelTransfers();
         relayMessage="";
         Save();
+        ConfigureTray();
+        ScheduleCleanup(force:true);
         Sessions();
         Fit(false);
         if(cli==null || previousPath!=settings.Executable) await Connect();
@@ -426,8 +440,8 @@ public partial class MainWindow : Window
         UpdateActivity();
         cli=new Claude("claude.exe");
         last=t;
-        for(int i=0;i<readouts.Length;i++) {accounts[i].Update(readouts[i],t);accounts[i].Paint(t,settings.ShowRemainingTime,settings.ShowUsed);}
-        UpdateLabels(t);
+        for(int i=0;i<readouts.Length;i++)accounts[i].Update(readouts[i],t);
+        Repaint(t);
         Notice.Visibility=Visibility.Collapsed;
         CliLabel.Text="Claude Code 2.1.310";
         LastUpdate.Text="예시 데이터    ·    최근 조회  "+t.LocalDateTime.ToString("HH:mm:ss");
