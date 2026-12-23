@@ -293,6 +293,22 @@ internal sealed partial class Dialog : Window
         var notify=Toggle("잔여 한도가 20%, 10%, 5%에 도달하면 알림",current.LimitNotifications);
         var tray=Toggle("창을 닫아도 작업 표시줄 알림 영역에서 계속 실행",current.KeepInTray);
         d.body.Children.Add(Info("트레이 아이콘을 누르면 창이 다시 열립니다. 완전히 종료하려면 아이콘을 우클릭하고 ‘종료’를 선택하세요."));
+        d.body.Children.Add(Caption("웹 계정 및 Claude 로그인 링크"));
+        var web=Toggle("Desktop을 열 때 같은 계정의 Claude 웹 창도 열기",current.MatchWeb);
+        d.body.Children.Add(Info("계정마다 따로 로그인하는 전용 창입니다. 처음 한 번만 로그인하면 됩니다. 평소 쓰는 Chrome과 Edge에는 영향을 주지 않습니다."));
+        var link=new Button {Content="Windows 기본 앱 설정 열기",Margin=new Thickness(0,12,0,0),HorizontalAlignment=HorizontalAlignment.Left};
+        var linkState=Info("");
+        void DescribeLink() => linkState.Text=DesktopLinks.Connected
+            ? "연결됨 · 브라우저에서 로그인하면 사용 중인 계정의 Claude 창으로 전달합니다."
+            : "연결 안 됨 · 로그인하면 기본 Claude 창이 열릴 수 있습니다. 설정을 열고 CLAUDE 항목에서 RelayDeck을 선택하세요.";
+        DescribeLink();
+        d.Activated+=(_,_)=>DescribeLink();
+        link.Click+=(_,_)=>{
+            try {DesktopLinks.Connect();}
+            catch(Exception){d.problem.Text="Windows 기본 앱 설정을 열지 못했습니다.";}
+        };
+        d.body.Children.Add(link);
+        d.body.Children.Add(linkState);
         d.body.Children.Add(Caption("Desktop 세션 백업 자동 정리"));
         var limits=new System.Windows.Controls.Primitives.UniformGrid {Columns=2,Rows=1};
         ComboBox Limit(string label,int[] values,int selected,string unit)
@@ -332,6 +348,7 @@ internal sealed partial class Dialog : Window
             current.Interval=options[selector.SelectedIndex];
             current.KeepInTray=tray.IsChecked==true;
             current.LimitNotifications=notify.IsChecked==true;
+            current.MatchWeb=web.IsChecked==true;
             current.BackupDays=Preferences.DayOptions[days.SelectedIndex];
             current.BackupMiB=Preferences.SizeOptions[size.SelectedIndex];
             current.ShowRemainingTime=remaining.IsChecked==true;

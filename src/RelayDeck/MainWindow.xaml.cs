@@ -60,7 +60,7 @@ public partial class MainWindow : Window
             clock.Start();CheckSessions();sessionClock.Start();
             StartTray();
             ScheduleCleanup();
-            if(testRoot==null)_=CheckRelease(false);
+            if(testRoot==null){DesktopLinks.Refresh();_=CheckRelease(false);}
             await Connect();
         };
         sessionClock.Tick+=(_,_)=>CheckSessions();

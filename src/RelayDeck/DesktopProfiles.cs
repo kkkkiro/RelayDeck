@@ -56,7 +56,8 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
     public bool Ordinary()=>Plain(Data) && Plain(Path.Combine(Data,"claude-code-sessions")) &&
         Plain(Path.GetDirectoryName(Cards)!) && Plain(Cards);
 
-    public static List<DesktopProfile> Find(IEnumerable<Profile> profiles,string? home=null,string? others=null,bool requireCards=true)
+    // The default profile always comes first.
+    internal static List<string> Directories(string? home=null,string? others=null)
     {
         home??=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Claude");
         others??=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"ClaudeProfiles");
@@ -67,6 +68,12 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
                 new EnumerationOptions{AttributesToSkip=FileAttributes.ReparsePoint,IgnoreInaccessible=true}));
         }
         catch(Exception ex) when(FileError(ex)) { }
+        return dirs;
+    }
+
+    public static List<DesktopProfile> Find(IEnumerable<Profile> profiles,string? home=null,string? others=null,bool requireCards=true)
+    {
+        var dirs=Directories(home,others);
         List<DesktopProfile> result=[];
         var locations=dirs.ToLookup(dir=>Identity(Path.Combine(dir,"config.json"),true));
         foreach(var profile in profiles)
@@ -75,7 +82,7 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
             if(id==default)continue;
             var matches=locations[id].ToArray();
             if(matches.Length!=1)continue; // Never guess using a label, account order or email prefix.
-            var d=new DesktopProfile(profile.Directory,matches[0],matches[0]==home,id.Item1,id.Item2);
+            var d=new DesktopProfile(profile.Directory,matches[0],matches[0]==dirs[0],id.Item1,id.Item2);
             try { if(requireCards ? d.Ordinary() : Plain(d.Data))result.Add(d); }
             catch(Exception ex) when(FileError(ex)) { }
         }

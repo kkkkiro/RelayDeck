@@ -72,9 +72,39 @@ public partial class MainWindow
         finally {EnableSessionModes(!opening);}
     }
 
+    // Ask once. The same choice stays available in settings.
+    void OfferLoginLinks()
+    {
+        if(testRoot!=null || DesktopExecutable!=null || settings.LoginLinkAsked || settings.Profiles.Count<2 || DesktopLinks.Connected)return;
+        settings.LoginLinkAsked=true;
+        Save();
+        if(System.Windows.MessageBox.Show(this,"브라우저에서 Claude에 로그인하면 사용 중인 계정 창 대신 기본 Claude 창이 열릴 수 있습니다. RelayDeck이 로그인 링크를 올바른 창으로 전달하도록 설정할까요?\n\n"+
+            "‘예’를 누르면 Windows 설정이 열립니다. CLAUDE 항목에서 RelayDeck을 선택하세요.","Claude 로그인 링크",
+            System.Windows.MessageBoxButton.YesNo,System.Windows.MessageBoxImage.Question)!=System.Windows.MessageBoxResult.Yes)return;
+        try {DesktopLinks.Connect();}
+        catch(Exception){Warn("Windows 기본 앱 설정을 열지 못했습니다. RelayDeck 설정에서 다시 시도하세요.");}
+    }
+
+    // The web is a convenience: a browser problem must never stop Desktop from opening.
+    void OpenWebAccount(AccountRow row,string email)
+    {
+        if(testRoot!=null || DesktopExecutable!=null || !settings.MatchWeb || WebAccount.Folder(storageRoot,email) is not {} folder)return;
+        try
+        {
+            var browser=LoginBrowser.Resolve(LoginMode.Regular);
+            if(browser==null)return;
+            if(!WebAccount.Exists(folder))
+                System.Windows.MessageBox.Show(this,"‘"+row.Profile.Label+"’ 계정 전용 Claude 웹 창을 엽니다. 열리는 창에서 아래 계정으로 한 번만 로그인하세요. 평소 쓰는 브라우저의 로그인은 바뀌지 않습니다.\n\n"+email,
+                    "웹 계정 연결",System.Windows.MessageBoxButton.OK,System.Windows.MessageBoxImage.Information);
+            WebAccount.Open(browser,folder);
+        }
+        catch(Exception){DiagnosticsLog.Record(storageRoot,"desktop","unavailable");}
+    }
+
     async Task OpenDesktop(AccountRow row,bool keepOpen=false)
     {
         if(settings.TerminalMode || row.Who is not {} user || row.Launching || row.SigningIn || opening || managingDesktop || !accounts.Contains(row))return;
+        OfferLoginLinks();
         row.Launching=opening=switchingDesktop=true;
         Sessions();
         try
@@ -187,6 +217,9 @@ public partial class MainWindow
             Validate();
             if(!keepOpen && targets.Any(d=>d.Open))throw new InvalidOperationException("다른 Desktop이 다시 열려 전환을 중단했습니다.");
             SessionHint.Text=row.Profile.Label+" Desktop 여는 중…";
+            // Open the browser first so that Desktop ends up in front.
+            OpenWebAccount(row,user.Email);
+            Validate();
             desktop.Launch(user.Email,DesktopExecutable);
             if(DesktopExecutable==null)
             {

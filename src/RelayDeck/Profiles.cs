@@ -12,6 +12,8 @@ internal sealed class Preferences
     public bool ShowRemainingTime { get; set; } = true;
     public bool ShowUsed { get; set; }
     public bool KeepInTray { get; set; }
+    public bool LoginLinkAsked { get; set; }
+    public bool MatchWeb { get; set; } = true;
     public bool LimitNotifications { get; set; }
     public int BackupDays { get; set; }
     public int BackupMiB { get; set; }

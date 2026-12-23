@@ -76,6 +76,12 @@ internal static class Program
                 return 0;
             }
             if (args.FirstOrDefault()=="live") { Live().GetAwaiter().GetResult();return 0; }
+            if(args is ["link-audit"])
+            {
+                var target=DesktopLinks.Target(DesktopProfile.ApplicationPath());
+                Console.WriteLine($"Link target {(target==null ? "ambiguous" : Path.GetFileName(target.Data))}, connected {DesktopLinks.Connected}");
+                return 0;
+            }
             if(args is ["desktop-audit"])return DesktopChecks.Audit();
             if(args is ["desktop-account-audit"])return DesktopChecks.AuditAccounts();
             if(args is ["desktop-sessions-audit"])return DesktopChecks.AuditSessions();
@@ -126,6 +132,8 @@ internal static class Program
             ActivityChecks();
             DesktopChecks.Run(Assert);
             LoginChecks();
+            LinkChecks();
+            WebChecks();
             RelayChecks();
             LaunchTest().GetAwaiter().GetResult();
             if(args.FirstOrDefault()!="core") Render();
@@ -417,6 +425,53 @@ internal static class Program
                 start.ArgumentList.Contains("--new-window") && start.ArgumentList.Last()==SampleLogin &&
                 start.ArgumentList.Contains("--user-data-dir="+dir) && !start.Environment.ContainsKey("CLAUDE_CONFIG_DIR"),
                 browser.Exe+" private window with separate data directory and single URL argument");
+        }
+    }
+    static void WebChecks()
+    {
+        const string data=@"C:\Test Data";
+        var folder=WebAccount.Folder(data,"User@Example.com");
+        Assert(folder!=null && folder==WebAccount.Folder(data," user@example.com ") && folder!=WebAccount.Folder(data,"other@example.com") &&
+            folder.StartsWith(data+@"\WebProfiles\") && !folder.Contains("example",StringComparison.OrdinalIgnoreCase) && WebAccount.Folder(data,"")==null,
+            "one stable web window per account, without exposing its email");
+        var start=WebAccount.Options(new("chrome.exe",false,LoginMode.Regular),folder!);
+        Assert(!start.UseShellExecute && start.ArgumentList.Contains("--user-data-dir="+folder) && start.ArgumentList.Last()=="--app="+WebAccount.Page &&
+            !start.ArgumentList.Any(x=>x.StartsWith("--profile-directory")) &&
+            !start.Environment.ContainsKey("CLAUDE_CONFIG_DIR") && !start.Environment.ContainsKey(BrowserLogin.Channel),
+            "keep the account's web window apart from the regular browser profiles");
+        string root=Directory.CreateDirectory(Path.GetFullPath("artifacts/Checks/Web "+Guid.NewGuid().ToString("N")[..8])).FullName;
+        bool fresh=Preferences.Load(root).MatchWeb;
+        new Preferences {MatchWeb=false}.Save(root);
+        Assert(fresh && !Preferences.Load(root).MatchWeb,"web matching starts on and stays off once disabled");
+    }
+    static void LinkChecks()
+    {
+        const string link="claude://login/callback?code=test%20only&state=1";
+        Assert(DesktopLinks.IsLink(link) && new[]{"","https://claude.ai/","--user-data-dir=C:\\x","claude://a b","claude://a\"b","claude://a\nb",
+            "claude://"+new string('a',20000)}.All(x=>!DesktopLinks.IsLink(x)),"accept only single, bounded claude links");
+        var main=new DesktopProfile("",@"C:\Test\Claude",true,Guid.Empty,Guid.Empty);
+        var other=new DesktopProfile("",@"C:\Test Profiles\account3",false,Guid.Empty,Guid.Empty);
+        Assert(DesktopLinks.Options("Claude.exe",other,link).ArgumentList.SequenceEqual(new[]{"--user-data-dir="+other.Data,"--",link}) &&
+            DesktopLinks.Options("Claude.exe",main,link).ArgumentList.SequenceEqual(new[]{"--",link}),
+            "send a login link to the exact Desktop profile, after the switch separator");
+        Assert(DesktopLinks.Select([(other,[])],[])==other && DesktopLinks.Select([(main,[10]),(other,[20])],[5,20,10])==other &&
+            DesktopLinks.Select([(main,[10]),(other,[20])],[10,20])==main && DesktopLinks.Select([(main,[10]),(other,[20])],[5])==null,
+            "choose the only or topmost Claude window and never guess");
+        Assert(!DesktopLinks.ForwardIfRequested([]) && !DesktopLinks.ForwardIfRequested(["--updated","x"]) &&
+            DesktopLinks.ForwardIfRequested([DesktopLinks.Command,"https://example.com"]) && DesktopLinks.ForwardIfRequested([DesktopLinks.Command]),
+            "consume an invalid link without opening Claude or the dashboard");
+        string scratch=@"Software\RelayDeck-Checks-"+Guid.NewGuid().ToString("N");
+        using(var hive=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(scratch))
+        {
+            try
+            {
+                DesktopLinks.Register(@"C:\Test App\RelayDeck.exe",hive);
+                object? Value(string path,string name){using var key=hive.OpenSubKey(path);return key?.GetValue(name);}
+                Assert((string?)Value(@"Software\Classes\"+DesktopLinks.ProgId+@"\shell\open\command","")=="\"C:\\Test App\\RelayDeck.exe\" --desktop-link \"%1\"" &&
+                    (string?)Value((string)Value(@"Software\RegisteredApplications","RelayDeck")!+@"\UrlAssociations","claude")==DesktopLinks.ProgId &&
+                    Value(@"Software\Classes\claude","")==null,"offer RelayDeck for links without replacing Claude's own registration");
+            }
+            finally {Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratch);}
         }
     }
     static void RelayChecks()

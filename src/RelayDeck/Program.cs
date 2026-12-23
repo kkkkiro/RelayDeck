@@ -7,7 +7,7 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        if(BrowserLogin.ForwardIfRequested(args))return;
+        if(BrowserLogin.ForwardIfRequested(args) || DesktopLinks.ForwardIfRequested(args))return;
         if(args is ["--install-update",var key,var pid] && Guid.TryParseExact(key,"N",out var updateId) && int.TryParse(pid,out var parent))
         {
             AppInstaller.Install(updateId,parent);
