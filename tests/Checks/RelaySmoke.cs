@@ -345,6 +345,11 @@ internal static class RelaySmoke
                     Process Open(int index)=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!){
                         UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--mock-desktop",targets[index].Data,targets[index].Cards}
                     })!;
+                    if(mode=="desktop-switch")
+                    {
+                        var moved=DesktopChecks.ScratchRewind(targets,root);
+                        File.WriteAllText(DesktopChecks.ProjectTranscript(targets[2],root,moved.Child),"after");
+                    }
                     using var first=Open(0);
                     if(mode=="desktop-preflight")
                     {
@@ -437,12 +442,12 @@ internal static class RelaySmoke
                     rows[1].Run.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Wait(()=>File.Exists(Path.Combine(root,"ordered")));
                     await Wait(()=>window.RunningLabel.Text=="");
-                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==4 &&
+                    if(!first.HasExited || !other.HasExited || !targets.All(d=>Directory.GetFiles(d.Cards,"local_*.json").Length==5 &&
                         File.ReadAllText(Path.Combine(d.Cards,file)).Contains(child.ToString()) &&
                         System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(d.Cards,fork)))!["cliSessionId"]!.GetValue<Guid>()==parent &&
                         File.ReadAllText(ContinuedHistory(d))=="continued after rewind"))
                         throw new Exception("target opened before both exits and final sync");
-                    File.WriteAllText(report,"Both old apps exited, final writes, rewind and newest continued conversation reached all profiles before B launched\nPASS\n");
+                    File.WriteAllText(report,"Both old apps exited and B received final writes, the scratch move, rewind and latest conversation before launch\nPASS\n");
                     app.Shutdown(0);return;
                 }
                 if(window.FindName("TerminalMode") is not RadioButton terminal ||
@@ -815,8 +820,15 @@ internal static class RelaySmoke
             }
             var target=Path.Combine(root,"DesktopProfiles","account2");
             if(name!="B" || !File.Exists(Path.Combine(profile,"auth-confirmed")) ||
-                args.Length!=1 || args[0]!="--user-data-dir="+target ||
-                Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=4)return 10;
+                args.Length!=1 || args[0]!="--user-data-dir="+target)return 10;
+            var files=Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories);
+            if(files.Length!=5)return 10;
+            var moved=files.Select(path=>JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(path)))
+                .Single(row=>row.Field("rewindEdges").ValueKind==JsonValueKind.Array);
+            var child=moved.Field("rewindEdges")[0].GetProperty("child").GetGuid();
+            var project=System.Text.RegularExpressions.Regex.Replace(root,"[^a-zA-Z0-9]","-");
+            if(moved.Str("cwd")!=root || moved.Str("originCwd")!=root || moved.GetProperty("cliSessionId").GetGuid()!=child ||
+                File.ReadAllText(Path.Combine(profile,"projects",project,child+".jsonl"))!="after")return 10;
             File.WriteAllText(Path.Combine(root,"ordered"),"");
             return 0;
         }

@@ -60,16 +60,17 @@ internal sealed class DesktopTranscripts
     // Old/empty cards can have no local transcript. Never invent one, overwrite
     // a distinct history, or choose between ambiguous project directories.
     public sealed record Transcript(string Source,string Project,(uint,uint,uint) FileId);
-    public Transcript? Resolve(Guid id,string cwd)
+    public Transcript? Resolve(Guid id,string cwd,bool requireProject=false)
     {
         if(!paths.TryGetValue(id,out var entries))return null;
         static string Project(string path)=>Path.GetFileName(Path.GetDirectoryName(path))!;
         string project=Project(entries[0]);
-        if(entries.Any(path=>!project.Equals(Project(path),StringComparison.OrdinalIgnoreCase)))
+        if(requireProject || entries.Any(path=>!project.Equals(Project(path),StringComparison.OrdinalIgnoreCase)))
         {
             if(!Path.IsPathFullyQualified(cwd))throw new InvalidDataException();
             project=System.Text.RegularExpressions.Regex.Replace(Preferences.Normalize(cwd),"[^a-zA-Z0-9]","-");
             entries=entries.Where(p=>project.Equals(Project(p),StringComparison.OrdinalIgnoreCase)).ToList();
+            if(entries.Count==0 && requireProject)return null;
             if(entries.Count==0)throw new InvalidDataException();
         }
         var original=Identity(entries[0]);

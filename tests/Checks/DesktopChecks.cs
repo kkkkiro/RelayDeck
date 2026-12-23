@@ -381,6 +381,91 @@ internal static class DesktopChecks
             sync.Sync(targets).Shared==1 && File.ReadAllText(History(1,child))=="rewound",
             "a later turn in the rewound conversation wins on the next sidebar poll");
     }
+    internal static string ProjectTranscript(DesktopProfile profile,string folder,Guid id)=>Path.Combine(profile.Config,
+        "projects",System.Text.RegularExpressions.Regex.Replace(folder,"[^a-zA-Z0-9]","-"),id+".jsonl");
+
+    internal static (string File,Guid Parent,Guid Child,string Scratch) ScratchRewind(List<DesktopProfile> targets,string root)
+    {
+        var source=targets[2];
+        var parent=Guid.NewGuid();
+        var child=Guid.NewGuid();
+        string name="local_"+Guid.NewGuid(),file=name+".json";
+        string scratch=Path.Combine(source.Data,"scratch-workspaces",source.Account.ToString(),source.Org.ToString(),"scratch-001");
+        string card=Path.Combine(source.Cards,file);
+        string history=ProjectTranscript(source,scratch,parent);
+        Directory.CreateDirectory(Path.GetDirectoryName(history)!);
+        File.WriteAllText(history,"before");
+        File.WriteAllText(card,JsonSerializer.Serialize(new{sessionId=name,cliSessionId=parent,cwd=scratch,originCwd=scratch,
+            createdAt=10,lastActivityAt=90,permissionMode="auto",autoChosenInApp=true,spawnSeed=new{local=true}}));
+        if(new DesktopSessions(root).Sync(targets,onlyName:file).Written!=2)
+            throw new Exception("Failed to share the scratch conversation before the folder change");
+        File.WriteAllText(card,JsonSerializer.Serialize(new{sessionId=name,cliSessionId=child,cwd=root,originCwd=root,
+            createdAt=10,lastActivityAt=200,permissionMode="auto",autoChosenInApp=true,sessionPermissionUpdates=new[]{"local"},
+            scratchLeft=new[]{scratch},cwdMoves=new[]{new{at=100,directory=root}},
+            priorCliSessionIds=new[]{parent},priorCliSessionLeftAt=new Dictionary<Guid,long>{{parent,120}},
+            rewindEdges=new[]{new{parent,child,at=110,cwd=root}}}));
+        Directory.CreateDirectory(Path.GetDirectoryName(ProjectTranscript(source,root,child))!);
+        return (file,parent,child,scratch);
+    }
+    static void CheckScratchRewind(Action<bool,string> check,string root)
+    {
+        var profiles=new[]{"A","B","C"}.Select(n=>new Profile(n,Directory.CreateDirectory(Path.Combine(root,n)).FullName)).ToList();
+        var targets=Setup(root,profiles);
+        var (file,parent,child,scratch)=ScratchRewind(targets,root);
+        var sync=new DesktopSessions(root);
+        string Card(int i)=>Path.Combine(targets[i].Cards,file);
+        string History(int i,string folder,Guid id)=>ProjectTranscript(targets[i],folder,id);
+        var previous=File.ReadAllText(Card(0));
+        var latest=JsonNode.Parse(File.ReadAllText(Card(2)))!;
+        void Blocked(string reason)
+        {
+            check(sync.Sync(targets)==new DesktopSessions.Result(1,0,0,1,0,1) && File.ReadAllText(Card(0))==previous &&
+                !File.Exists(History(0,root,child)),"block a cross-folder rewind with "+reason);
+        }
+        Blocked("no new transcript");
+        File.WriteAllText(History(2,scratch,child),"unrelated");
+        Blocked("a transcript only in the wrong project");
+        File.WriteAllText(History(2,root,child),"after");
+        foreach(var field in new[]{"scratchLeft","other scratch","cwdMoves","directory","at","rewindEdges","parent","cwd",
+            "early rewind","late rewind","priorCliSessionLeftAt"})
+        {
+            var invalid=latest.DeepClone();
+            if(field=="other scratch")invalid["scratchLeft"]![0]=scratch+"-other";
+            else if(field=="directory")invalid["cwdMoves"]![0]![field]=scratch;
+            else if(field=="at")invalid["cwdMoves"]![0]![field]=201;
+            else if(field=="parent")invalid["rewindEdges"]![0]![field]=Guid.NewGuid();
+            else if(field=="cwd")invalid["rewindEdges"]![0]![field]=scratch;
+            else if(field=="early rewind")invalid["rewindEdges"]![0]!["at"]=99;
+            else if(field=="late rewind")invalid["rewindEdges"]![0]!["at"]=121;
+            else if(field=="priorCliSessionLeftAt")invalid[field]![parent.ToString()]=80;
+            else invalid.AsObject().Remove(field);
+            File.WriteAllText(Card(2),invalid.ToJsonString());
+            Blocked("invalid "+field);
+        }
+        File.WriteAllText(Card(2),latest.ToJsonString());
+        var edited=JsonNode.Parse(previous)!;
+        edited["sessionPermissionUpdates"]=new JsonArray("private");
+        File.WriteAllText(Card(1),edited.ToJsonString());
+        Blocked("a locally customized scratch card");
+        File.WriteAllText(Card(1),previous);
+        check(sync.Sync(targets,false)==new DesktopSessions.Result(1,0,2,0,0) && File.ReadAllText(Card(0))==previous &&
+            !File.Exists(History(0,root,child)),"preflight recognizes the move and rewind without changing either copy");
+        using(var locked=File.Open(Path.Combine(targets[1].Data,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None))
+            check(sync.Sync(targets,includeTranscripts:false)==new DesktopSessions.Result(1,0,1,0,1) &&
+                File.ReadAllText(Card(1))==previous,"a sidebar poll defers moving a locked scratch copy");
+        check(sync.Sync(targets)==new DesktopSessions.Result(1,1,0,0,1) &&
+            new DesktopSessions(root).Sync(targets,false)==new DesktopSessions.Result(1,1,0,0,0) &&
+            sync.Sync(targets).Written==0,"a partial scratch rewind converges on the next launch");
+        check(Enumerable.Range(0,2).All(i=>{
+            var row=JsonNode.Parse(File.ReadAllText(Card(i)))!;
+            return row["cwd"]!.GetValue<string>()==root && row["originCwd"]!.GetValue<string>()==root &&
+                row["cliSessionId"]!.GetValue<Guid>()==child && row["sessionPermissionUpdates"]!.AsArray().Count==0 &&
+                File.ReadAllText(History(i,root,child))=="after" && File.ReadAllText(History(i,scratch,parent))=="before";
+        }) && File.ReadAllText(Card(2))==latest.ToJsonString() && File.ReadAllText(History(2,scratch,child))=="unrelated" &&
+            Directory.EnumerateFiles(Path.Combine(root,"DesktopBackups"),file,SearchOption.AllDirectories)
+                .Count(path=>File.ReadAllText(path)==previous)==2,
+            "move the sidebar paths and head together, backing up both copies and preserving transcripts and local grants");
+    }
     static void CheckTranscripts(Action<bool,string> check,string root,List<DesktopProfile> targets,Guid id)
     {
         var a=targets[0];var b=targets[1];var c=targets[2];
@@ -841,6 +926,7 @@ internal static class DesktopChecks
         CheckRewind(check,root,targets);
         CheckClearHistory(check,Path.Combine(root,"clear-history"));
         CheckLatestConversation(check,Path.Combine(root,"latest"));
+        CheckScratchRewind(check,Path.Combine(root,"moved"));
         File.WriteAllText(Path.Combine(c.Data,"config.json"),"{}");
         check(sync.Sync(targets).Errors>0 && !c.Matches(),"logged-out or replaced account cannot participate");
     }

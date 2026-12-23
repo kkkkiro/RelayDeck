@@ -18,8 +18,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
         public (long,long,long) Revision=>(Activity,Turns,TitleAt);
     }
     readonly Dictionary<string,Card> cache=new(StringComparer.OrdinalIgnoreCase);
-    static readonly string[] Location=["recordKind","sessionId","cwd","originCwd","worktreePath",
-        "worktreeName","sourceBranch","branch","createdAt","model","effort","isArchived","archiveSetAtMs"];
+    static readonly string[] Workspace=["cwd","originCwd","worktreePath","worktreeName","sourceBranch","branch"];
+    static readonly string[] Location=["recordKind","sessionId",..Workspace,"createdAt","model","effort","isArchived","archiveSetAtMs"];
     static readonly string[] Progress=["lastActivityAt","lastTurnEdgeAt","lastFocusedAt","completedTurns",
         "lastAssistantUuid","lastAssistantCliSessionId","latestUserFrameAt"];
     static readonly string[] History=["cliSessionId","priorCliSessionIds","priorCliSessionLeftAt","rewindEdges","clearHistory"];
@@ -188,11 +188,43 @@ internal sealed partial class DesktopSessions(string storageRoot)
     // Turn counts, title changes and filesystem timestamps cannot order different conversations.
     static bool HasLatestConversation(Card source,IEnumerable<Card> copies)=>
         source.Created>0 && !string.IsNullOrWhiteSpace(source.Cwd) &&
-        copies.All(c=>c.Created==source.Created && string.Equals(c.Cwd,source.Cwd,StringComparison.OrdinalIgnoreCase) &&
+        copies.All(c=>c.Created==source.Created &&
             (c.Conversation==source.Conversation || c.Activity>0 && c.Activity<source.Activity));
 
-    // Without a local transcript, keep the existing exception for a proven forward rewind.
-    static bool VerifiedRewind(Card source,IEnumerable<Card> copies)
+    static bool SameFolder(Card a,Card b)=>string.Equals(a.Cwd,b.Cwd,StringComparison.OrdinalIgnoreCase);
+
+    // Desktop can move a scratch session into a project immediately before rewinding.
+    // Only relocate unused copies, never a card with its own grants or local edits.
+    static bool VerifiedScratchMove(JsonElement row,Card source,IEnumerable<Card> copies)
+    {
+        var scratch=row.Field("scratchLeft");
+        var moves=row.Field("cwdMoves");
+        var edges=row.Field("rewindEdges");
+        if(scratch.ValueKind!=JsonValueKind.Array || moves.ValueKind!=JsonValueKind.Array || moves.GetArrayLength()==0 ||
+            edges.ValueKind!=JsonValueKind.Array)return false;
+        var move=moves[moves.GetArrayLength()-1];
+        long at=Number(move,"at");
+        if(at<source.Created || at>source.Activity ||
+            !move.Str("directory").Equals(source.Cwd,StringComparison.OrdinalIgnoreCase))return false;
+        foreach(var old in copies)
+        {
+            if(SameFolder(old,source))continue;
+            if(!old.Untouched || old.Conversation==source.Conversation || !Path.IsPathFullyQualified(old.Cwd) ||
+                !scratch.EnumerateArray().Any(s=>s.ValueKind==JsonValueKind.String &&
+                    string.Equals(s.GetString(),old.Cwd,StringComparison.OrdinalIgnoreCase)))return false;
+        }
+        foreach(var edge in edges.EnumerateArray())
+        {
+            if(!Guid.TryParse(edge.Str("child"),out var child) || child!=source.Conversation)continue;
+            long rewind=Number(edge,"at");
+            return edge.Str("cwd").Equals(source.Cwd,StringComparison.OrdinalIgnoreCase) &&
+                Guid.TryParse(edge.Str("parent"),out var parent) && rewind>=at &&
+                rewind<=Number(row.Field("priorCliSessionLeftAt"),parent.ToString("D")) && rewind<=source.Activity;
+        }
+        return false;
+    }
+
+    static bool VerifiedRewind(Card source,IEnumerable<Card> copies,bool moved)
     {
         if(!Current(source))return false;
         using var doc=JsonDocument.Parse(File.ReadAllBytes(source.File));
@@ -203,6 +235,7 @@ internal sealed partial class DesktopSessions(string storageRoot)
         if(prior.ValueKind!=JsonValueKind.Array || edges.ValueKind is not (JsonValueKind.Array or JsonValueKind.Undefined) ||
            left.ValueKind!=JsonValueKind.Object || !Guid.TryParse(row.Str("cliSessionId"),out var head) ||
            head!=source.Conversation)return false;
+        if(moved && !VerifiedScratchMove(row,source,copies))return false;
         var ids=new HashSet<Guid>();
         foreach(var item in prior.EnumerateArray())
         {
@@ -361,6 +394,7 @@ internal sealed partial class DesktopSessions(string storageRoot)
                     conflicts++;
                 }
                 bool diverged=rows.Values.Any(r=>r.Conversation!=newest.Conversation);
+                bool moved=diverged && rows.Values.Any(r=>!SameFolder(r,newest));
                 if(diverged && !HasLatestConversation(newest,rows.Values))
                 {
                     Conflict("대화 기록 충돌로 같은 세션인지 또는 어느 대화가 최신인지 확인할 수 없습니다.");
@@ -372,20 +406,26 @@ internal sealed partial class DesktopSessions(string storageRoot)
                     // Even a sidebar poll must verify that the winning branch exists before
                     // replacing a different conversation. Index the projects at most once per scan.
                     if(diverged)transcripts??=new(targets,token);
-                    transcript=includeTranscripts || diverged ? transcripts?.Resolve(newest.Conversation,newest.Cwd) : null;
+                    transcript=includeTranscripts || diverged ? transcripts?.Resolve(newest.Conversation,newest.Cwd,requireProject:moved) : null;
                 }
                 catch(Exception e) when(ReadFailure(e))
                 {
                     Conflict("대화 기록 충돌 또는 접근 오류로 동일한 기록인지 확인할 수 없습니다.");
                     continue;
                 }
-                if(diverged && transcript==null)
+                if(moved && transcript==null)
+                {
+                    Conflict("이동한 작업 폴더에서 최신 대화 파일을 찾을 수 없습니다.");
+                    continue;
+                }
+                if(diverged && (transcript==null || moved))
                 {
                     try
                     {
-                        if(!VerifiedRewind(newest,rows.Values))
+                        if(!VerifiedRewind(newest,rows.Values,moved))
                         {
-                            Conflict("최신 대화 파일을 찾을 수 없고 되감기 전후의 연결도 확인할 수 없습니다.");
+                            Conflict(moved ? "작업 폴더가 다릅니다. 임시 폴더에서 이동한 뒤 되감은 세션의 미사용 복사본인지 확인할 수 없습니다."
+                                : "최신 대화 파일을 찾을 수 없고 되감기 전후의 연결도 확인할 수 없습니다.");
                             continue;
                         }
                     }
@@ -500,6 +540,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
             }
             if(old!=null)
             {
+                if(!SameFolder(source,old))
+                    foreach(var field in Workspace){row.Remove(field);Copy(field);}
                 foreach(var field in Progress)row.Remove(field);
                 // An interrupted turn or summary from the replaced conversation is no longer applicable.
                 foreach(var field in LocalTurnState)row.Remove(field);
