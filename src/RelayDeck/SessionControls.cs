@@ -331,7 +331,7 @@ public partial class MainWindow
                 terminal.ResumedId=Guid.Parse(Path.GetFileNameWithoutExtension(local.Name));
                 args=["--resume",local.FullName];
             }
-            using var independent=cli!.Open(row.Profile,settings.Folder,args);
+            using var independent=cli!.Open(row.Profile,settings.Folder,WithGuide(args));
             terminal.Track(independent,row.Profile);
             settings.Independent.Add(terminal);
             Save();

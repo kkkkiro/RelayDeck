@@ -61,14 +61,16 @@ public partial class MainWindow : Window
             StartTray();
             ScheduleCleanup();
             if(testRoot==null){DesktopLinks.Refresh();_=CheckRelease(false);}
+            if(settings.ApplyModelGuides)PrepareGuides();
             await Connect();
         };
         sessionClock.Tick+=(_,_)=>CheckSessions();
-        Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll();};
+        Closed+=(_,_)=>{clock.Stop();sessionClock.Stop();closed.Cancel(); DisarmAll(); guideServer?.Dispose();};
         clock.Tick+=async (_,_)=>{
             var now=Now;
             Repaint();
             ScheduleCleanup();
+            if(testRoot==null)FillGuidesWhenDue(now);
             if(settings.Interval==0 || updating || active!=0 || cli==null || connectingResets) return;
             bool expired=accounts.Any(r=>r.Limits.Any(v=>v.Expired(now)));
             if(now>=nextRefresh || (expired && lastAttempt is {} t && now-t>TimeSpan.FromMinutes(1))) await RefreshAll();
@@ -251,6 +253,7 @@ public partial class MainWindow : Window
             try { version=await cli.Version(closed.Token); }
             catch (Exception) { if(closed.IsCancellationRequested) return; }
         }
+        cliVersion=version;
         CliLabel.Text=cli==null ? "Claude Code 미연결" : "Claude Code "+version;
         CliLabel.ToolTip=cli?.Script??cli?.Exe;
         CliDot.Fill=Ui.Brush(cli==null ? "#C86A14" : "#087460");
@@ -402,6 +405,7 @@ public partial class MainWindow : Window
         if(previousPath!=settings.Executable || !settings.AutoSwitch)DisarmAll();
         else CancelTransfers();
         relayMessage="";
+        if(settings.ApplyModelGuides)PrepareGuides();
         Save();
         ConfigureTray();
         ScheduleCleanup(force:true);

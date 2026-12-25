@@ -15,7 +15,7 @@ internal static class RelaySmoke
     [DllImport("kernel32.dll")] static extern uint GetConsoleProcessList([Out] uint[] ids,uint size);
     [DllImport("user32.dll")] static extern bool ShowWindow(nint window,int command);
     static Identity Login(string name)=>new(name+"@example.org","max","test");
-    static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
+    internal static IEnumerable<T> Find<T>(DependencyObject parent) where T:DependencyObject
     {
         if(parent is T t)yield return t;
         foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
@@ -23,7 +23,7 @@ internal static class RelaySmoke
     }
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch" or "guides"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -44,6 +44,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode=="reset-batch")return ResetWebChecks.Batch(app,opts,root,report);
+        if(mode=="guides")return GuideChecks.Window(app,opts,root,report);
         if(mode is "settings" or "rename" or "help" or "grants")return SettingsTest(app,opts,report,mode);
         if(mode.StartsWith("desktop"))return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
@@ -303,6 +304,8 @@ internal static class RelaySmoke
     {
         opts.Folder="";
         opts.KeepInTray=opts.LimitNotifications=mode=="desktop-manage";
+        // The switch test opens Desktop with model guides on, the keep test with them off.
+        opts.ApplyModelGuides=mode=="desktop-switch";
         var notices=new List<string>();
         var targets=DesktopChecks.Setup(root,opts.Profiles);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0,
@@ -447,7 +450,7 @@ internal static class RelaySmoke
                         System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(d.Cards,fork)))!["cliSessionId"]!.GetValue<Guid>()==parent &&
                         File.ReadAllText(ContinuedHistory(d))=="continued after rewind"))
                         throw new Exception("target opened before both exits and final sync");
-                    File.WriteAllText(report,"Both old apps exited and B received final writes, the scratch move, rewind and latest conversation before launch\nPASS\n");
+                    File.WriteAllText(report,"Both old apps exited and B received final writes, the scratch move, rewind and latest conversation before launch; B started with the guide plugin folder and a listening receiver\nPASS\n");
                     app.Shutdown(0);return;
                 }
                 if(window.FindName("TerminalMode") is not RadioButton terminal ||
@@ -739,7 +742,8 @@ internal static class RelaySmoke
                     var read=Preferences.Load(opts.Folder);
                     if(!restored || read.AutoSwitch!=enabled || read.SwitchAccounts.Count!=3 ||
                         !read.KeepInTray || !read.LimitNotifications || read.BackupDays!=30 || read.BackupMiB!=512 ||
-                        read.PreferSoonestReset!=soonest || !read.ShowRemainingTime ||
+                        read.PreferSoonestReset!=soonest || !read.ShowRemainingTime || !read.ApplyModelGuides || !read.FillModelGuides ||
+                        ModelGuides.PluginUrl(Path.Combine(opts.Folder,"GuidePlugin"))==null ||
                         (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");
                 }
@@ -759,6 +763,9 @@ internal static class RelaySmoke
         };
         return app.Run(window);
     }
+
+    static bool GuidePluginNamed(string root)=>Environment.GetEnvironmentVariable(ModelGuides.PluginVariable)?
+        .Split(Path.PathSeparator).Contains(Path.Combine(root,"GuidePlugin"),StringComparer.OrdinalIgnoreCase)==true;
 
     public static int MockCli(string root,string[] args)
     {
@@ -798,6 +805,8 @@ internal static class RelaySmoke
             else if(name!="B" || !File.Exists(Path.Combine(profile,"auth-confirmed")) ||
                 args.Length!=1 || args[0]!="--user-data-dir="+target ||
                 Directory.GetFiles(target,"local_*.json",SearchOption.AllDirectories).Length!=2)return 10;
+            // With model guides off, Desktop is not told about the guide plugin folder.
+            else if(mode=="desktop-keep" && (GuidePluginNamed(root) || Directory.Exists(Path.Combine(root,"GuidePlugin"))))return 11;
             using var owner=File.Open(Path.Combine(target,"lockfile"),FileMode.Create,FileAccess.ReadWrite,FileShare.None);
             for(int i=0;i<350 && !File.Exists(Path.Combine(root,"finish-keep"));i++)Thread.Sleep(100);
             return 0;
@@ -829,6 +838,12 @@ internal static class RelaySmoke
             var project=System.Text.RegularExpressions.Regex.Replace(root,"[^a-zA-Z0-9]","-");
             if(moved.Str("cwd")!=root || moved.Str("originCwd")!=root || moved.GetProperty("cliSessionId").GetGuid()!=child ||
                 File.ReadAllText(Path.Combine(profile,"projects",project,child+".jsonl"))!="after")return 10;
+            // With model guides on, Desktop starts with the guide plugin folder in its environment,
+            // and the address in that folder is the dashboard's receiver, already listening.
+            if(!GuidePluginNamed(root) || ModelGuides.PluginUrl(Path.Combine(root,"GuidePlugin")) is not {} hook)return 11;
+            using(var client=new System.Net.Http.HttpClient {Timeout=TimeSpan.FromSeconds(5)})
+            using(var reply=client.PostAsync(hook,new System.Net.Http.StringContent("{}",System.Text.Encoding.UTF8,"application/json")).GetAwaiter().GetResult())
+                if(reply.StatusCode!=System.Net.HttpStatusCode.OK || reply.Content.ReadAsStringAsync().GetAwaiter().GetResult()!="{}")return 11;
             File.WriteAllText(Path.Combine(root,"ordered"),"");
             return 0;
         }

@@ -23,6 +23,8 @@ internal sealed class Preferences
     public bool? DesktopShare { get; set; }
     public bool AutoSwitch { get; set; }
     public bool PreferSoonestReset { get; set; }
+    public bool ApplyModelGuides { get; set; }
+    public bool FillModelGuides { get; set; }
     public HashSet<string> SwitchAccounts { get; set; } = [];
     public List<Profile> Profiles { get; set; } = [];
     public HashSet<string> ResetWebProfiles { get; set; } = [];

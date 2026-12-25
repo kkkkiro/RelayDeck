@@ -61,7 +61,7 @@ public partial class MainWindow
         if(!RelayPolicy.Allowed(settings,profile,user))
         {
             if(tried!=null)throw new InvalidOperationException();
-            using var process=cli!.Open(profile,s.Folder,args);
+            using var process=cli!.Open(profile,s.Folder,WithGuide(args));
             s.Track(process,profile);
             return;
         }
@@ -78,7 +78,7 @@ public partial class MainWindow
             });
             if(!w.Listening || Environment.ProcessPath is not {} exe)
                 throw new InvalidOperationException("자동 전환을 준비할 수 없습니다. 설정에서 자동 전환을 끄고 다시 실행하세요.");
-            args=[..args,"--settings",RelaySignal.Settings(w.Channel,exe)];
+            args=[..args,"--settings",RelaySignal.Settings(w.Channel,exe,GuideHook())];
             if(tried!=null)args=[..args,RelayPolicy.ContinuePrompt];
             w.Child=cli!.Open(profile,s.Folder,args);
             s.Track(w.Child,profile);

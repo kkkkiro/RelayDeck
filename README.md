@@ -17,6 +17,7 @@
 - **세션 관리**에서 계정별 동기화 결과를 보고 필요한 항목만 다시 시도하거나 백업에서 복구할 수 있습니다.
 - **사용량 추이**에서 지난 7일과 8주 동안 관측한 한도 소비량을 봅니다. 계정 행에는 추천 표시와 예상 소진 시각이 나옵니다.
 - **자동 전환**: 터미널 세션에서 한도가 소진되면 여유가 있는 다른 계정으로 넘어갑니다. 기본값은 꺼짐입니다.
+- **모델별 가이드**: 모델마다 둔 가이드 파일을 그 모델을 쓰는 Desktop Code 세션·터미널 세션과 서브에이전트에 자동으로 덧붙입니다. Anthropic 공식 프롬프트 가이드에서 관찰된 행동에 맞는 문구를 가져와 파일을 채울 수도 있습니다. 기본값은 꺼짐입니다.
 
 ## 요구 사항
 
@@ -80,6 +81,12 @@ Desktop에서 Code 세션을 복사하면 원본의 **자동·수동·계획** �
 
 > 세션을 공유하면 이전 대화와 도구 실행 결과가 다음 계정의 요청에 포함될 수 있습니다. 분리할 계정은 Desktop과 터미널에서 모두 **계정별**을 선택하세요. [Anthropic 이용약관](https://www.anthropic.com/legal/consumer-terms)과 소속 조직이 자동 사용 및 대화 공유를 허용하는 계정에만 공유 기능을 사용하세요.
 
+### 모델별 가이드 자동 적용
+
+**설정 → 모델 가이드**에서 켜면, RelayDeck에서 여는 Claude Desktop의 Code 세션과 Claude Code 터미널 세션이 처음 도구를 쓸 때 그 세션이 쓰는 모델의 가이드 파일을 덧붙입니다. 서브에이전트에는 서브에이전트 모델의 가이드를 요청 끝에 붙입니다. 가이드는 `%LOCALAPPDATA%\RelayDeck\ModelGuides\claude-fable-5-2.md`처럼 모델 ID를 이름으로 하는 파일이고, 파일이 없는 모델에는 아무것도 넣지 않습니다. 모델을 바꾸거나 파일이 바뀌거나 대화가 압축되면 한 번 더 전달합니다.
+
+**공식 가이드에서 가이드 파일을 자동으로 채우기**를 함께 켜면 하루에 한 번 Anthropic 문서 사이트에서 모델별 프롬프트 가이드를 가져와, 최근 7일 세션에서 실제로 관찰된 행동에 해당하는 공식 문구만 파일에 넣습니다. 직접 쓰거나 고친 파일은 바꾸지 않고, **모델 가이드 열기 → 문구 고르기**에서 넣을 문구를 직접 고를 수 있습니다. effort 같은 실행 설정은 바꾸지 않으며, 같은 창에서 공식 가이드의 시작값과 실제 사용 분포를 나란히 보여 줍니다. 두 설정 모두 기본값은 꺼짐입니다. [가이드 파일과 전달 시점](docs/guide.md#모델별-가이드-자동-적용)
+
 ## 업데이트
 
 시작할 때 새 릴리스를 확인하고, 하단 **새 버전 업데이트**에서 변경 내용을 본 뒤 설치할 수 있습니다. GitHub 로그인이나 별도 프로그램은 필요 없습니다. 내려받은 파일은 크기와 SHA-256을 확인한 뒤에만 설치합니다. 1.7.0-desktop.18 이하에서 올라올 때는 한 번만 [릴리스 페이지](https://github.com/kkkkiro/RelayDeck/releases)에서 실행 파일을 직접 받아 교체하거나, 로그인된 GitHub CLI가 있어야 합니다. [업데이트 방법](docs/guide.md#relaydeck-업데이트)
@@ -90,7 +97,9 @@ Desktop에서 Code 세션을 복사하면 원본의 **자동·수동·계획** �
 - **계정 정보를 외부로 보내지 않습니다.** 통신 대상은 Claude Code와 Claude 웹, 그리고 업데이트 확인용 GitHub입니다. GitHub에는 로그인 정보 없이 요청합니다.
 - **사용량 조회는 모델을 호출하지 않습니다.** Claude Code의 실험적 `get_usage` 요청을 쓰며 프롬프트를 보내지 않습니다.
 - **초기화권 웹 조회는 공식 사용량 페이지를 불러옵니다.** 다른 앱인 것처럼 표시해서 요청하지 않습니다.
-- **저장 위치**는 `%LOCALAPPDATA%\RelayDeck`입니다. 앱 설정은 `dashboard.json`, 계정별 Claude 설정은 `Profiles`, 웹 연결 로그인은 `ResetBrowser`에 있습니다. `Profiles`와 `ResetBrowser`에는 로그인 상태가 들어 있으니 다른 사람과 공유하지 마세요.
+- **모델 가이드는 이 PC 안에서 처리합니다.** 기능을 켠 동안 여는 터미널에는 실행 시점의 훅 설정을 추가하고, Desktop에는 RelayDeck 폴더에 만든 훅 플러그인의 위치를 환경 변수로 넘깁니다. 훅은 `127.0.0.1`의 RelayDeck으로만 요청합니다. Claude Code가 보내는 요청에는 도구 입력이 들어 있지만 RelayDeck은 모델·세션 ID·도구 이름·에이전트 항목만 읽고 아무것도 저장하지 않습니다. 서브에이전트를 시작하는 요청에만 가이드를 붙여 돌려줍니다. 최근 7일 분석도 세션 기록을 이 PC에서 읽어 숫자만 계산합니다. `~/.claude/settings.json`을 비롯한 Claude 설정 파일은 고치지 않습니다.
+- **공식 가이드를 가져올 때만 외부로 요청합니다.** 자동 채우기를 켰거나 **공식 가이드에서 지금 채우기**·**문구 고르기**를 눌렀을 때 `platform.claude.com`의 공개 문서 페이지를 로그인 없이 읽습니다. 요청에는 모델 ID와 RelayDeck 버전만 들어가고 계정 정보나 세션 내용은 보내지 않습니다.
+- **저장 위치**는 `%LOCALAPPDATA%\RelayDeck`입니다. 앱 설정은 `dashboard.json`, 계정별 Claude 설정은 `Profiles`, 웹 연결 로그인은 `ResetBrowser`, 모델 가이드 파일과 채우기 기록은 `ModelGuides`, Desktop에 넘기는 훅 플러그인은 `GuidePlugin`에 있습니다. `Profiles`와 `ResetBrowser`에는 로그인 상태가 들어 있으니 다른 사람과 공유하지 마세요.
 
 항목별 설명은 [저장과 로그인](docs/guide.md#저장과-로그인)에 있습니다.
 
@@ -101,6 +110,7 @@ Desktop에서 Code 세션을 복사하면 원본의 **자동·수동·계획** �
 - 초기화권 웹 조회는 Claude 웹 페이지나 응답이 바뀌면 멈출 수 있습니다. 조직을 공유하는 팀 계정에는 웹 연결을 제공하지 않습니다.
 - Desktop 화면에서 초기화권을 읽는 보조 기능은 한국어 화면에서만 동작합니다.
 - RelayDeck에서 연 Desktop과 터미널에만 계정이 지정됩니다. 다른 방법으로 이미 열어 둔 창은 **실행**으로 다시 열어야 적용됩니다. [계정별 실행과 세션 파일](docs/guide.md#계정별-실행과-세션-파일)
+- 모델별 가이드는 RelayDeck의 **실행**으로 연 Desktop의 Code 세션과 Claude Code 2.1.345 이상의 터미널 세션에 적용됩니다. 이미 열려 있던 Desktop과 터미널, Desktop의 일반 채팅에는 적용되지 않고, RelayDeck을 종료한 동안에는 세션이 가이드 없이 동작합니다. effort 같은 실행 설정은 RelayDeck이 바꾸지 않습니다. [동작 방식과 제한](docs/guide.md#동작-방식과-제한)
 
 문제가 생기면 [문제 해결](docs/guide.md#문제-해결)을 먼저 확인하고, 해결되지 않으면 [이슈](https://github.com/kkkkiro/RelayDeck/issues)로 알려 주세요. 이슈에는 이메일 주소나 조직 ID 같은 계정 정보를 적지 마세요.
 
@@ -120,7 +130,9 @@ Windows 대화형 환경에서 창 전환 동작까지 확인하려면 빌드 �
 .\tests\Checks\bin\Release\net10.0-windows\win-x64\Checks.exe relay-smoke desktop-keep
 ```
 
-마지막 인수는 `desktop-preflight`, `desktop-manage`, `desktop-keep`, `desktop-switch`, `desktop`, `grants`, `help`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty`, `reset-batch` 중 하나입니다.
+마지막 인수는 `desktop-preflight`, `desktop-manage`, `desktop-keep`, `desktop-switch`, `desktop`, `grants`, `help`, `independent`, `external`, `settings`, `rename`, `switch`, `reset`, `cancel`, `disabled`, `throttle`, `empty`, `reset-batch`, `guides` 중 하나입니다.
+
+`Checks.exe guides`는 모델 가이드 검사만 실행합니다. `Checks.exe relay-smoke guides`는 모델 가이드 창을 띄워 공식 가이드 채우기와 문구 고르기를 가짜 문서 페이지로 확인합니다. 실제 Claude Code로 확인하려면 `Checks.exe guide-live <폴더>`로 가이드 수신부를 띄웁니다. 그 폴더의 `ModelGuides`에 가이드 파일을 두고 `settings.json`의 내용을 `claude --settings`에 넘기면 되고, Desktop과 같은 방식으로 확인하려면 그 폴더의 `GuidePlugin` 경로를 `CLAUDE_CODE_PLUGIN_DIRS` 환경 변수에 넣고 `claude`를 실행합니다. 폴더에 `stop` 파일을 만들면 받은 요청 수를 출력하고 끝납니다. 이 확인은 실제 계정의 한도를 사용합니다. `Checks.exe guide-fill <폴더> <projects 폴더…>`는 실제 문서 사이트에서 공식 가이드를 가져와 그 폴더에 채우고, 모델별로 고른 문구와 관찰 횟수를 출력합니다.
 
 | 경로 | 내용 |
 | --- | --- |

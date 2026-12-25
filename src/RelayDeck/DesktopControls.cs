@@ -220,7 +220,7 @@ public partial class MainWindow
             // Open the browser first so that Desktop ends up in front.
             OpenWebAccount(row,user.Email);
             Validate();
-            desktop.Launch(user.Email,DesktopExecutable);
+            desktop.Launch(user.Email,DesktopExecutable,GuidePlugin());
             if(DesktopExecutable==null)
             {
                 for(int i=0;i<80 && !desktop.Open;i++)await Task.Delay(150,token);

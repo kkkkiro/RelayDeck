@@ -124,6 +124,9 @@ internal static class Program
                 return 0;
             }
             if(args is ["operations"]) { OperationsChecks.Run(Assert);return 0; }
+            if(args is ["guides"]) { GuideChecks.Run(Assert);Console.WriteLine(count+" checks passed.");return 0; }
+            if(args is ["guide-live",var guideRoot])return GuideChecks.Live(guideRoot);
+            if(args is ["guide-fill",var fillRoot,..var projects])return GuideChecks.Fill(fillRoot,projects);
             Evaluate();
             OperationsChecks.Run(Assert);
             UsageChecks.Run(Assert);
@@ -135,6 +138,7 @@ internal static class Program
             LinkChecks();
             WebChecks();
             RelayChecks();
+            GuideChecks.Run(Assert);
             LaunchTest().GetAwaiter().GetResult();
             if(args.FirstOrDefault()!="core") Render();
             Console.WriteLine(count+" checks passed.");
