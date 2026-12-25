@@ -220,20 +220,22 @@ internal sealed class ModelGuides(string root)
         const string nothing="{}";
         try
         {
-            // Inside a subagent the model is the subagent's own, and its guide came with its prompt.
-            if(input.ValueKind!=JsonValueKind.Object || input.Str("agent_id")!="")return new(nothing);
+            if(input.ValueKind!=JsonValueKind.Object)return new(nothing);
+            // Inside a subagent the model is the subagent's own, and its guide came with its prompt. A subagent that
+            // it starts in turn is still given the guide of the model that one will run on.
+            bool inner=input.Str("agent_id")!="";
             string session=input.Str("session_id"),name=input.Str("hook_event_name");
-            if(name=="PreCompact")
+            // The earlier block is about to be summarized away, or went with /clear. Give the guide again afterwards.
+            if(name=="PreCompact" || (name=="SessionEnd" && input.Str("reason")=="clear"))
             {
-                // The earlier block is about to be summarized away. Give the guide again afterwards.
-                lock(gate)given.Remove(session);
+                if(!inner)lock(gate)given.Remove(session);
                 return new(nothing);
             }
             if(name!="PreToolUse")return new(nothing);
             var fields=new JsonObject {["hookEventName"]=name};
             string model=input.Str("model");
-            string? context;
-            lock(gate)context=SessionContext(session,Normalize(model));
+            string? context=null;
+            if(!inner)lock(gate)context=SessionContext(session,Normalize(model));
             if(context!=null)fields["additionalContext"]=context;
             bool prompt=false;
             var tool=input.Field("tool_input");
@@ -252,15 +254,17 @@ internal sealed class ModelGuides(string root)
         catch(Exception) { return new(nothing); } // Never let a guide problem reach the session.
     }
 
-    static object[] Hook(string url,bool match)
+    static object[] Hook(string url,string? matcher)
     {
         var hooks=new[]{new {type="http",url,timeout=3}};
-        return match ? [new {matcher="*",hooks}] : [new {hooks}];
+        return matcher!=null ? [new {matcher,hooks}] : [new {hooks}];
     }
     internal static void AddHooks(Dictionary<string,object> entries,string url)
     {
-        entries["PreToolUse"]=Hook(url,true);
-        entries["PreCompact"]=Hook(url,false);
+        entries["PreToolUse"]=Hook(url,"*");
+        entries["PreCompact"]=Hook(url,null);
+        // Of the ways a session ends only /clear: the conversation goes on, without the block it was given.
+        entries["SessionEnd"]=Hook(url,"clear");
     }
     // The --settings value for a terminal that needs nothing but the guide hooks.
     public static string Settings(string url)
@@ -275,7 +279,7 @@ internal sealed class ModelGuides(string root)
     internal const string PluginVariable="CLAUDE_CODE_PLUGIN_DIRS";
     static string HooksFile(string plugin)=>Path.Combine(plugin,"hooks","hooks.json");
 
-    // The same two hooks as a plugin folder. Nothing in Claude's own settings files is changed.
+    // The same hooks as a plugin folder. Nothing in Claude's own settings files is changed.
     public static void WritePlugin(string plugin,string url)
     {
         var entries=new Dictionary<string,object>();

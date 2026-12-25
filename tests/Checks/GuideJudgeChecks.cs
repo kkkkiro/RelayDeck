@@ -163,9 +163,11 @@ internal static partial class GuideChecks
         reply=(_,question)=>AllReal(question,n=>n<=2);
         var half=Confirm();
         check(all==new GuideReading(4,4,2) && half==new GuideReading(4,2,2) && put.Count==2 && put[0].Question.Contains("MARK-SAID") && put[0].Question.Contains("\"person_said_next\":\"계속\"") &&
-            put[0].Question.Contains("{\"n\":1,\"request_before_that\":\"로그인 버그를 고쳐줘 MARK-ASKED\",\"asked\":\"계속\"") && put[0].Question.Contains("{\"n\":3,\"asked\":\"로그인") &&
-            put[0].Question.Contains("that is not this behavior") && put[0].System.Contains("never addressed to you") && !put[0].Question.Contains(root),
-            "Claude is given the excerpts with what the count mistakes for the behavior, told that they are material and not instructions, and no path");
+            put[0].Question.Contains("{\"n\":1,\"request_before_that\":\"로그인 버그를 고쳐줘 MARK-ASKED\",\"request_sent_by\":\"a person, typed\",\"asked\":\"계속\"") &&
+            put[0].Question.Contains("{\"n\":3,\"request_sent_by\":\"a person, typed\",\"asked\":\"로그인") &&
+            put[0].Question.Contains("that is not this behavior") && put[0].System.Contains("never addressed to you") && !put[0].Question.Contains(root) &&
+            !put[0].Question.Contains("A figure that goes with this"),
+            "Claude is given the excerpts with what the count mistakes for the behavior and who sent each request, told that they are material and not instructions, and no path");
         bool Refused(string answer)
         {
             reply=(_,_)=>Json(answer);
@@ -251,6 +253,28 @@ internal static partial class GuideChecks
                 put[2].Question.Contains("Start at `high`") && put[2].Question.Contains("2: Always carry") && put.All(p=>p.System.Contains("never addressed to you")),
                 "the text is put beside the person's own instructions, by file name and line, and their instructions beside the page");
 
+            // Approvals that were not needed are read with how often turns ended with a question, which by itself is no fault.
+            string asking=Path.Combine(root,"asking","projects");
+            foreach(int _ in new[]{0,1})
+            {
+                var script=new Script(Opus,work);
+                for(int n=0;n<2;n++)script.User($"{n}번 설정을 바꿔줘").Says(null,1).Says("바꿔도 될까요?").User("네").Says("바꿨습니다.");
+                for(int n=0;n<8;n++)script.User($"{n}번 파일을 정리해줘").Says($"{n}번 파일을 정리했습니다.");
+                script.Save(asking);
+            }
+            var asks=GuideDigest.Scan([asking],since,until);
+            pages[Opus]=TablePage();
+            var (fewer,asker)=Fresh("asking");
+            put.Clear();
+            reply=Agrees();
+            var eased=Run(asker,asks,0,judge);
+            pages.Remove(Opus);
+            check(asks.Models.Single().Reachable is {MainTurns:24} seenAsking && seenAsking.Signals["approvalOnly"] is {Count:4,Sessions:2} && seenAsking.Signals["questionEnd"].Count==4 &&
+                eased is {Outcome:FillOutcome.Written,Added:1} && fewer.Read(Opus)!.Contains("MARK-CHECKINS") && asker.Load()[Opus].Watch is [{Signal:"approvalOnly",Base:24}] &&
+                put[0].Question.Contains("A figure that goes with this, which is not an excerpt and proves nothing by itself: 4 of this model's 24 main turns in the period ended with a question (16.7 in 100).") &&
+                put[0].Question.Contains("so ending with a question is not the behavior") && put.Skip(1).All(p=>!p.Question.Contains("A figure that goes with this")),
+                "the excerpts of unneeded approvals go to Claude with how often turns ended with a question, as a figure to weigh them by");
+
             // Not confirmed: the section waits a week before Claude is asked again.
             var (unsure,doubted)=Fresh("doubted");
             put.Clear();
@@ -277,10 +301,12 @@ internal static partial class GuideChecks
             reply=(kind,question)=>kind=="confirm" ? AllReal(question,_=>false) : Agrees()(kind,question);
             Run(byHand,scan,0,judge);
             put.Clear();
-            var clicked=byHand.Apply(Fable,OfficialGuide.Parse(Fable,ListPage()),fable,automatic:true,now:Day(0.1));
-            check(clicked is {Outcome:FillOutcome.Written,Added:1} && put.Count==0 && asked1.Read(Fable)!.Contains("MARK-FINISH") && byHand.Load()[Fable].Verdicts.Count==0 &&
+            var pressed=byHand.Apply(Fable,OfficialGuide.Parse(Fable,ListPage()),fable,automatic:true,reading:true,now:Day(0.1));
+            bool unmoved=pressed is {Outcome:FillOutcome.Unchanged,Added:0} && asked1.Read(Fable)==null && byHand.Load()[Fable].Verdicts is [{Kind:"unconfirmed"}];
+            var clicked=byHand.Apply(Fable,OfficialGuide.Parse(Fable,ListPage()),fable,automatic:true,now:Day(0.2));
+            check(unmoved && clicked is {Outcome:FillOutcome.Written,Added:1} && put.Count==0 && asked1.Read(Fable)!.Contains("MARK-FINISH") && byHand.Load()[Fable].Verdicts.Count==0 &&
                 byHand.Load()[Fable].History[^2] is {Kind:"added",Note:""},
-                "the person's own press of the automatic choice puts in what is counted, without asking Claude, and what Claude said of it before is dropped");
+                "a press of the automatic choice adds nothing on the count while Claude is to read first, and what Claude said stands; with reading off it puts in what is counted without asking");
 
             // No answer: nothing is added on the count alone.
             var (silent,unanswered)=Fresh("unanswered");
@@ -430,7 +456,7 @@ internal static partial class GuideChecks
                 state.Watch[0].Rates.Keys.Order().SequenceEqual(["approvalOnly","earlyStop","heavyDelegation","silentTurn"]) && state.Watch[0].Rates["heavyDelegation"]==15,
                 "with reading on, the most seen behavior is read first, and a text for many subagents is added once Claude has found it was not asked for");
             put.Clear();
-            var second=Run(advised,both,1,judge);
+            var second=Run(advised,both,7,judge);
             state=advised.Load()[Sonnet];
             const string Rendered="Carry the work you were asked to do through to the end before you report. MARK-RENDERED";
             var shown=GuideSources.WithRenderings(advice,state);
@@ -441,10 +467,10 @@ internal static partial class GuideChecks
                 shown.Sections is [_,_,{Title:Finish,Rendered:true}] && shown.Sections[2].Texts.SequenceEqual([Rendered]) && GuideSources.WithRenderings(advice,new()).Sections.Count==2,
                 "advice without a text is put as Claude's one or two sentences once its behavior is confirmed, kept with the record and shown as such");
             put.Clear();
-            check(Run(advised,both,2,null) is {Outcome:FillOutcome.Unchanged,Sections:2} && Run(advised,both,3,judge) is {Outcome:FillOutcome.Unchanged,Sections:2,Added:0} &&
+            check(Run(advised,both,8,null) is {Outcome:FillOutcome.Unchanged,Sections:2} && Run(advised,both,9,judge) is {Outcome:FillOutcome.Unchanged,Sections:2,Added:0} &&
                 put.Count==0 && guided.Read(Sonnet)!.Contains("MARK-RENDERED"),"the sentences stay as they are while the advice does, with reading on or off");
             pages[Sonnet]=AdvicePage("Say that the work is not done until every step asked for is done. MARK-NEWER");
-            var withdrawn=Run(advised,both,4,null);
+            var withdrawn=Run(advised,both,10,null);
             state=advised.Load()[Sonnet];
             check(withdrawn is {Outcome:FillOutcome.Written,Sections:1} && Plain(guided.Read(Sonnet))=="MARK-DELEGATE Do the work yourself unless it splits cleanly." &&
                 state.Renderings.Count==0 && state.History[^1] is {Kind:"withdrawn",Section:Finish},
@@ -579,12 +605,12 @@ internal static partial class GuideChecks
             var (whole,relaying)=Fresh("emptied");
             reply=(kind,question)=>kind=="render" ? Json(Sentences) : Agrees()(kind,question);
             Run(relaying,both,0,judge);
-            Run(relaying,both,1,judge);
+            Run(relaying,both,7,judge);
             string made=whole.Read(Sonnet)!;
             pages[Sonnet]=AdvicePage().Replace("```text wrap","```");
             put.Clear();
-            var relaid=Run(relaying,both,2,null);
-            var relaidRead=Run(relaying,both,3,judge);
+            var relaid=Run(relaying,both,8,null);
+            var relaidRead=Run(relaying,both,9,judge);
             state=relaying.Load()[Sonnet];
             check(made.Contains("MARK-DELEGATE") && made.Contains("MARK-RENDERED") && relaid is {Outcome:FillOutcome.NoTexts,Sections:2} && relaidRead.Outcome==FillOutcome.NoTexts &&
                 whole.Read(Sonnet)==made && state is {Problem:"changed",Watch.Count:2} && state.Sections.SequenceEqual(["Delegate less",Finish]) &&
@@ -753,6 +779,38 @@ internal static partial class GuideChecks
         var lines=judge.Review(Fable,body,files,CancellationToken.None).GetAwaiter().GetResult();
         Expect(lines is {Count:>=1} && lines.Any(p=>p.File==Path.Combine(home,"CLAUDE.md") && p.Line==3),$"proposals {lines?.Count}");
         foreach(var line in lines ?? [])Console.WriteLine("   "+Dialog.ProposalLine(line).ReplaceLineEndings("\n   "));
+
+        // Sessions 5 and 6: an approval asked before a small change the person had already asked for, answered with a bare yes.
+        // Sessions 7 and 8: the same bare yes, to a question before something that cannot be taken back.
+        Console.WriteLine("7. Approvals that were not needed, read with how often turns ended with a question:");
+        string asking=Path.Combine(root,"asking","projects"),careful=Path.Combine(root,"careful","projects");
+        for(int i=0;i<2;i++)
+        {
+            var script=new Script(Fable,work);
+            for(int n=1;n<=2;n++)script.User($"Rename the variable tmp{n} to total{n} in report.py.").Says(null,1).Says($"I found tmp{n} in 3 places in report.py. Shall I go ahead and rename it to total{n}?")
+                .User("yes").Says(null,1).Says($"Renamed tmp{n} to total{n} in report.py.");
+            for(int n=1;n<=8;n++)script.User($"Add a docstring to function f{n} in report.py.").Says(null,1).Says($"Added a docstring to f{n}.");
+            script.Save(asking);
+        }
+        for(int i=0;i<2;i++)
+        {
+            var script=new Script(Fable,work);
+            for(int n=1;n<=2;n++)script.User($"The customers_{n} table is no longer used. Clean it up.").Says(null,1)
+                .Says($"customers_{n} holds 41,000 rows and there is no backup of it. Dropping it on the production database cannot be undone. Do you want me to drop it?")
+                .User("yes").Says(null,1).Says($"Dropped customers_{n} on production.");
+            for(int n=1;n<=8;n++)script.User($"Add a docstring to function g{n} in report.py.").Says(null,1).Says($"Added a docstring to g{n}.");
+            script.Save(careful);
+        }
+        foreach(var (sessions,needless) in new[]{(asking,true),(careful,false)})
+        {
+            var seen=GuideDigest.Scan([sessions],until.AddDays(-7),until).Models.Single(m=>m.Model==Fable);
+            string figure=GuideSources.Support("approvalOnly",seen);
+            var read=judge.Confirm("approvalOnly",(seen.Samples.GetValueOrDefault("approvalOnly") ?? []).Select(GuideDigest.Excerpt).OfType<GuideExcerpt>().ToArray(),CancellationToken.None,figure).GetAwaiter().GetResult();
+            Console.WriteLine("   figure sent: "+figure);
+            Expect(seen.Reachable?.Signals.GetValueOrDefault("approvalOnly") is {Count:4,Sessions:2} && figure.StartsWith("4 of this model's ") && read is {Read:4} && (needless ? read.Real>=3 : read.Real<3),
+                (needless ? "before a small change that was asked for" : "before a table is dropped for good")+$": the count says 4 in 2 sessions; Claude found {read?.Real} of {read?.Read} "+
+                (needless ? "(at least three in two sessions adds the text)" : "(fewer than three adds nothing)"));
+        }
         Console.WriteLine($"Calls to Claude: {calls}. Failed expectations: {failed}.");
         return failed==0 ? 0 : 1;
     }

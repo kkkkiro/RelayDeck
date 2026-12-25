@@ -8,7 +8,9 @@ internal sealed record GuideSignal(int Count,int Sessions,double? Per100);
 // Request: where the request before the turn is, when the turn itself was started by a word such as "continue". -1 when it was not.
 internal sealed record GuideSample(string File,long Offset,int Session,long Request=-1);
 // What was said around one counted behavior, cut short: the request, how the turn ended, and what the person said next.
-internal sealed record GuideExcerpt(int Session,string Asked,string Said,string Next,int Tools,int Agents,int Silent,string Before="");
+// Sent: "typed" when a person typed the request, "other" when another session, program or task sent it.
+// Entry: how the session was started, as its record names it (sdk-cli: by another program).
+internal sealed record GuideExcerpt(int Session,string Asked,string Said,string Next,int Tools,int Agents,int Silent,string Before="",string Sent="",string Entry="");
 internal sealed record ModelDigest(string Model,int Sessions,int SubagentRuns,int Turns,int MainTurns,int TypedTurns,int Rows,
     IReadOnlyDictionary<string,int> Effort,IReadOnlyDictionary<string,GuideSignal> Signals)
 {
@@ -18,10 +20,17 @@ internal sealed record ModelDigest(string Model,int Sessions,int SubagentRuns,in
     public ModelDigest? Reachable { get; init; }
     // The main turns that ended after this model's guide was handed to their session at or after a time, which
     // may be before the period. Null when there were none. What a guide text does can only be read from the turns
-    // that were handed it: the others never saw it.
-    public Func<DateTimeOffset,ModelDigest?>? Given { get; init; }
-    public ModelDigest? GuidedSince(DateTimeOffset from)=>Given?.Invoke(from);
+    // that were handed it: the others never saw it. The second and third times narrow them to the turns that began
+    // from one time up to another, for whoever adds up the turns of several readings without counting one twice.
+    public Func<DateTimeOffset,DateTimeOffset,DateTimeOffset,ModelDigest?>? Given { get; init; }
+    public ModelDigest? GuidedSince(DateTimeOffset from)=>Given?.Invoke(from,DateTimeOffset.MinValue,DateTimeOffset.MaxValue);
+    public ModelDigest? GuidedSince(DateTimeOffset from,DateTimeOffset began,DateTimeOffset before)=>Given?.Invoke(from,began,before);
     public ModelDigest? Guided=>GuidedSince(DateTimeOffset.MinValue);
+    // Up to when the sessions were read.
+    public DateTimeOffset Until { get; init; }
+    // On what Given hands out: the sessions each behavior showed in, as short keys that say nothing of what the
+    // sessions were. One reading numbers its sessions afresh, so this is what tells them apart across readings.
+    public IReadOnlyDictionary<string,IReadOnlyList<string>>? Marked { get; init; }
     // Where each main-session behavior was counted among the turns a guide could reach: the newest sessions
     // first, at most two places a session. See GuideDigest for what these may be used for.
     public IReadOnlyDictionary<string,IReadOnlyList<GuideSample>> Samples { get; init; }=new Dictionary<string,IReadOnlyList<GuideSample>>();
@@ -38,8 +47,10 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
     public IReadOnlyList<string> Folders { get; init; }=[];
     const int MaxLine=8_000_000; // longer rows are tool output or request bodies
     const int MaxSamples=12,MaxFolders=12;
+    // interruptedByProgram: those of the interruptions that came in a session another program started (sdk-cli),
+    // where it is mostly that program cancelling its own run and not a person stopping Claude.
     internal static readonly string[] Names=["earlyStop","approvalOnly","questionEnd","silentTurn","heavyDelegation",
-        "interrupted","refusal","maxTokens"];
+        "interrupted","interruptedByProgram","refusal","maxTokens"];
     // These describe what the person at the keyboard saw, so a subagent's own transcript doesn't count toward them.
     internal static bool MainOnly(string signal)=>signal is "earlyStop" or "approvalOnly" or "questionEnd" or "silentTurn" or "heavyDelegation";
 
@@ -57,11 +68,10 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
         public int Rows,Turns,MainTurns,TypedTurns;
         public readonly Dictionary<string,int> Effort=[];
         public readonly Dictionary<string,(int Count,HashSet<string> Sessions)> Signals=Names.ToDictionary(n=>n,_=>(0,new HashSet<string>()));
-        // The same for the main turns a guide could reach, and for those that were given this model's guide,
-        // by when it was handed over.
+        // The same for the main turns a guide could reach. Those that were given this model's guide are kept one
+        // by one, with when it was handed over and when they began.
         public readonly Part Reachable=new();
-        public readonly Dictionary<DateTimeOffset,Part> Given=[];
-        public Part GivenAt(DateTimeOffset when)=>Given.TryGetValue(when,out var part) ? part : Given[when]=new();
+        public readonly List<Turn> Guided=[];
         // The last two places each session showed a behavior, by behavior and session.
         public readonly Dictionary<string,Dictionary<int,List<(long Offset,long Request)>>> Places=[];
         public void Place(string name,int session,long offset,long request)
@@ -85,7 +95,17 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
             sessions.Add(session);
             Signals[name]=(count+1,sessions);
         }
-        public static ModelDigest? Digest(string model,IEnumerable<Part> parts)
+        public static Part Of(IEnumerable<Turn> turns)
+        {
+            var part=new Part();
+            foreach(var turn in turns)
+            {
+                part.Turn(turn.Session);
+                if(turn.Marks!=null)foreach(string name in turn.Marks)part.Signal(name,turn.Session);
+            }
+            return part;
+        }
+        public static ModelDigest? Digest(string model,IEnumerable<Part> parts,Func<int,string>? key=null)
         {
             var all=new Part();
             foreach(var part in parts)
@@ -99,7 +119,8 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                 }
             }
             return all.Turns==0 ? null : new(model,all.Sessions.Count,0,all.Turns,all.Turns,0,0,new Dictionary<string,int>(),
-                all.Signals.Where(s=>s.Value.Count>0).ToDictionary(s=>s.Key,s=>new GuideSignal(s.Value.Count,s.Value.Sessions.Count,Math.Round(1000d*s.Value.Count/all.Turns)/10)));
+                all.Signals.Where(s=>s.Value.Count>0).ToDictionary(s=>s.Key,s=>new GuideSignal(s.Value.Count,s.Value.Sessions.Count,Math.Round(1000d*s.Value.Count/all.Turns)/10)))
+                {Marked=key==null ? null : all.Signals.Where(s=>s.Value.Count>0).ToDictionary(s=>s.Key,s=>(IReadOnlyList<string>)s.Value.Sessions.Select(key).Distinct().ToArray())};
         }
     }
     sealed class Turn
@@ -107,6 +128,9 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
         public bool Typed,Ended,AskedUser,Asks;
         public bool Reached;          // it ended after the session had used a tool
         public DateTimeOffset? Given; // it ended after the model's guide was handed over at this time
+        public string Began="";       // the time on the row it began with, as the transcript writes it
+        public int Session;
+        public List<string>? Marks;   // the behaviors counted for it, kept when it was handed a guide
         public string? Model;
         public int Rows,Agents,Silent,MaxSilent;
         public string Final="";
@@ -192,9 +216,14 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
         }
     }
 
+    // A time as the transcripts write it, so that the two compare as text.
+    static string Stamp(DateTimeOffset time)=>time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+    // A session's record file by a few characters that are the same at every reading and cannot be turned back into its name.
+    internal static string SessionKey(string file)=>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(file)))[..8];
     public static GuideDigest Scan(IEnumerable<string> projectFolders,DateTimeOffset since,DateTimeOffset until,CancellationToken token=default)
     {
-        string sinceText=since.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+        string sinceText=Stamp(since);
         // A transcript shared between accounts through a hard link is the same session. Read it once.
         var chosen=new Dictionary<string,FileInfo>(StringComparer.OrdinalIgnoreCase);
         foreach(string root in projectFolders.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -240,7 +269,7 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                     tally.Reachable.Signal(name,session);
                     tally.Place(name,session,of.Start,of.Request);
                 }
-                if(of?.Given is {} when)tally.GivenAt(when).Signal(name,session);
+                if(of is {Given:not null})(of.Marks??=[]).Add(name);
             }
             try
             {
@@ -258,6 +287,7 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                 read++;
                 bytes+=stream.Length;
                 Turn? turn=null,prev=null;
+                string clock="";
                 long request=-1; // the last prompt that asked for something, and not only for more of the same
                 void Close()
                 {
@@ -268,7 +298,12 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                     {
                         m.MainTurns++;
                         if(turn.Reached=tooled)m.Reachable.Turn(session);
-                        if(given.TryGetValue(turn.Model,out var when))m.GivenAt((turn.Given=when).Value).Turn(session);
+                        if(given.TryGetValue(turn.Model,out var when))
+                        {
+                            turn.Given=when;
+                            turn.Session=session;
+                            m.Guided.Add(turn);
+                        }
                     }
                     if(turn.Typed)m.TypedTurns++;
                     if(turn.Ended)
@@ -279,6 +314,8 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                     }
                     if(turn.MaxSilent>=30)Signal(turn.Model,"silentTurn",turn);
                     if(turn.Agents>=5)Signal(turn.Model,"heavyDelegation",turn);
+                    // Only its last words were needed, and a turn that was handed a guide is kept to the end of the scan.
+                    turn.Final="";
                     prev=turn;
                     turn=null;
                 }
@@ -299,6 +336,8 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                         if(o.ValueKind!=JsonValueKind.Object)continue;
                         string type=o.Str("type"),at=o.Str("timestamp");
                         bool fresh=at=="" || string.CompareOrdinal(at,sinceText)>=0;
+                        // A row without a time is taken to be of the time of the row before it.
+                        if(at!="")clock=at;
                         if(type=="call-started")
                         {
                             if(o.Str("name")=="Agent" && o.Field("input").Str("model") is {Length:>0} asked && o.Str("toolUseId") is {Length:>0} id)
@@ -329,7 +368,10 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                             string? kind=Prompt(o);
                             string said=Text(o.Field("message").Field("content"));
                             if(fresh && turn?.Model!=null && said.Contains("[Request interrupted by user",StringComparison.Ordinal))
+                            {
                                 Signal(turn.Model,"interrupted");
+                                if(o.Str("entrypoint")=="sdk-cli")Signal(turn.Model,"interruptedByProgram");
+                            }
                             if(kind==null)continue;
                             Close();
                             said=said.Trim();
@@ -340,7 +382,7 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                             }
                             prev=null;
                             bool brief=kind=="typed" && ((said.Length<=25 && Yes.IsMatch(said)) || (said.Length<=40 && Continue.IsMatch(said)));
-                            turn=fresh ? new Turn {Typed=kind=="typed",Start=lines.At,Request=brief ? request : -1} : null;
+                            turn=fresh ? new Turn {Typed=kind=="typed",Start=lines.At,Request=brief ? request : -1,Began=clock} : null;
                             if(!brief)request=lines.At;
                             continue;
                         }
@@ -362,7 +404,7 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                         string stop=msg.Str("stop_reason");
                         if(stop=="max_tokens")Signal(model,"maxTokens");
                         if(stop=="refusal")Signal(model,"refusal");
-                        turn??=new Turn {Start=lines.At};
+                        turn??=new Turn {Start=lines.At,Began=clock};
                         turn.Model=model;
                         turn.Rows++;
                         string text=Text(msg.Field("content"));
@@ -396,7 +438,6 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                 int turns=MainOnly(s.Key) ? m.MainTurns : m.Turns;
                 return new GuideSignal(s.Value.Count,s.Value.Sessions.Count,turns==0 ? null : Math.Round(1000d*s.Value.Count/turns)/10);
             });
-            var given=m.Given.ToArray();
             // One place from each session, the newest sessions first, then a second from each.
             var samples=m.Places.ToDictionary(s=>s.Key,s=>{
                 var newest=s.Value.OrderByDescending(x=>files[x.Key].LastWriteTimeUtc).ThenBy(x=>x.Key).ToArray();
@@ -407,7 +448,12 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
             return new ModelDigest(p.Key,m.Sessions.Count,m.SubagentRuns.Count,m.Turns,m.MainTurns,m.TypedTurns,m.Rows,m.Effort,signals)
             {
                 Reachable=Part.Digest(p.Key,[m.Reachable]),
-                Given=given.Length==0 ? null : from=>Part.Digest(p.Key,given.Where(g=>g.Key>=from).Select(g=>g.Value)),
+                Given=m.Guided.Count==0 ? null : (from,began,before)=>{
+                    string first=began==DateTimeOffset.MinValue ? "" : Stamp(began),end=before==DateTimeOffset.MaxValue ? "" : Stamp(before);
+                    return Part.Digest(p.Key,[Part.Of(m.Guided.Where(t=>t.Given>=from && string.CompareOrdinal(t.Began,first)>=0 &&
+                        (end=="" || string.CompareOrdinal(t.Began,end)<0)))],session=>SessionKey(files[session].Name));
+                },
+                Until=until,
                 Samples=samples
             };
         }).ToList();
@@ -436,7 +482,7 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
         {
             using var stream=new FileStream(sample.File,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,1<<16,FileOptions.SequentialScan);
             if(sample.Offset<0 || sample.Offset>=stream.Length)return null;
-            string asked="",said="",next="",before="";
+            string asked="",said="",next="",before="",sent="",entry="";
             // What had been asked for, when this turn was started by a word such as "continue".
             if(sample.Request>=0 && sample.Request<sample.Offset)
             {
@@ -463,11 +509,12 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                 {
                     var o=doc.RootElement;
                     if(o.ValueKind!=JsonValueKind.Object)continue;
+                    if(entry=="" && o.Str("entrypoint") is {Length:>0 and <=40} how)entry=how;
                     if(o.Str("type")=="user")
                     {
-                        if(Prompt(o)==null)continue;
+                        if(Prompt(o) is not {} kind)continue;
                         string words=Text(o.Field("message").Field("content"));
-                        if(rows==0 && n==0){asked=words;continue;}
+                        if(rows==0 && n==0){asked=words;sent=kind;continue;}
                         next=words;
                         break;
                     }
@@ -485,7 +532,8 @@ internal sealed record GuideDigest(DateTimeOffset Since,DateTimeOffset Until,int
                     if(uses.Length>0 && !spoke && ++run>silent)silent=run;
                 }
             }
-            return rows==0 ? null : new(sample.Session,Clip(asked,800),Ends(said,1500),Clip(next,300),tools,agents,silent,Clip(before,600));
+            return rows==0 ? null : new(sample.Session,Clip(asked,800),Ends(said,1500),Clip(next,300),tools,agents,silent,Clip(before,600),sent,
+                System.Text.RegularExpressions.Regex.IsMatch(entry,@"\A[\w.-]+\z") ? entry : "");
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException) { return null; }
     }

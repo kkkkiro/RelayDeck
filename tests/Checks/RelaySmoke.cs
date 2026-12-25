@@ -23,7 +23,7 @@ internal static class RelaySmoke
     }
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch" or "guides" or "guides-reading"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch" or "guides" or "guides-reading" or "guides-daily"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -44,7 +44,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode=="reset-batch")return ResetWebChecks.Batch(app,opts,root,report);
-        if(mode is "guides" or "guides-reading")return GuideChecks.Window(app,opts,root,report,mode=="guides-reading");
+        if(mode is "guides" or "guides-reading" or "guides-daily")return GuideChecks.Window(app,opts,root,report,mode=="guides-reading",mode=="guides-daily");
         if(mode is "settings" or "rename" or "help" or "grants")return SettingsTest(app,opts,report,mode);
         if(mode.StartsWith("desktop"))return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
@@ -731,6 +731,12 @@ internal static class RelaySmoke
                         foreach(var box in boxes)
                         {
                             if(!enabled && box!=boxes[0])continue;
+                            // docs/auto-switch.png: the shared session choices made, the model guide choices as they come.
+                            if(enabled && soonest && restored && box.Content as string=="사용 중인 모델의 가이드를 Claude Code 세션에 자동 적용")
+                            {
+                                priority[1].IsChecked=true;
+                                Capture(dialog,"auto-switch.png");
+                            }
                             box.IsChecked=enabled;
                             box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                         }

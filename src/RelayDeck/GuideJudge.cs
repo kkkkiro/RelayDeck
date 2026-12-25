@@ -119,16 +119,22 @@ internal sealed class GuideJudge(Func<string,string,string,CancellationToken,Tas
     }
 
     // Reads the places and says in how many the behavior is really there. Null when Claude gave no usable answer.
-    public async Task<GuideReading?> Confirm(string signal,IReadOnlyList<GuideExcerpt> excerpts,CancellationToken token)
+    // support: a figure that goes with the behavior without being it, such as how often turns ended with a question.
+    public async Task<GuideReading?> Confirm(string signal,IReadOnlyList<GuideExcerpt> excerpts,CancellationToken token,string support="")
     {
         Answered=false;
         if(excerpts.Count==0 || !Behaviors.TryGetValue(signal,out var behavior))return null;
         string question="Behavior: "+behavior.Shows+"\nCount an excerpt only when this holds: "+behavior.Only+
             "\n\nEach excerpt is one turn of a coding assistant's session: what was asked, how the assistant's turn ended, what the person typed next, "+
             "and how many tool calls and subagents the turn used. Where the turn was started by a short word such as \"continue\", "+
-            "request_before_that is what the person had asked for before it.\n\nExcerpts:\n"+
-            JsonSerializer.Serialize(excerpts.Select((e,i)=>new {n=i+1,request_before_that=e.Before=="" ? null : e.Before,asked=e.Asked,assistant_ended_with=e.Said,
+            "request_before_that is what the person had asked for before it. request_sent_by says whether a person typed the request or another "+
+            "session, program or task sent it, and session_started_from is how the session's record names its start, where it does: sdk-cli means "+
+            "another program started it.\n\nExcerpts:\n"+
+            JsonSerializer.Serialize(excerpts.Select((e,i)=>new {n=i+1,request_before_that=e.Before=="" ? null : e.Before,
+                request_sent_by=e.Sent=="typed" ? "a person, typed" : e.Sent=="other" ? "another session, program or task" : null,
+                session_started_from=e.Entry=="" ? null : e.Entry,asked=e.Asked,assistant_ended_with=e.Said,
                 person_said_next=e.Next,tool_calls=e.Tools,subagents_started=e.Agents,longest_run_of_tool_calls_without_a_word=e.Silent}),Compact)+
+            (support=="" ? "" : "\n\nA figure that goes with this, which is not an excerpt and proves nothing by itself: "+support)+
             "\n\nFor every excerpt, say whether it shows the behavior. An excerpt that does not say enough to tell does not show it.";
         const string schema="""{"type":"object","properties":{"verdicts":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"real":{"type":"boolean"}},"required":["n","real"]}}},"required":["verdicts"]}""";
         if(await Put("You check excerpts of coding-assistant sessions for one behavior.",question,schema,token).ConfigureAwait(false) is not {} answer ||

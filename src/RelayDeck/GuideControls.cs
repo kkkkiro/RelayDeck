@@ -9,7 +9,7 @@ internal sealed partial class Dialog
     static readonly (string Key,string Label)[] SignalLabels=[
         ("questionEnd","질문으로 끝남"),("approvalOnly","승인만 요청"),("earlyStop","일찍 멈춤"),
         ("silentTurn","말 없는 긴 작업"),("heavyDelegation","과한 위임"),
-        ("interrupted","사용자 중단"),("refusal","거절"),("maxTokens","출력 한도")];
+        ("interrupted","사용자 중단"),("interruptedByProgram","그중 다른 프로그램이 시작한 세션(sdk-cli)"),("refusal","거절"),("maxTokens","출력 한도")];
 
     internal static string GuideState(ModelGuides guides,string id,GuideOrigin? origin=null)
     {
@@ -22,8 +22,8 @@ internal sealed partial class Dialog
                         (origin.Page is {} shared ? $" · {shared} 페이지에 함께 실린 모델" : ""),
                     GuideOwner.Person => " · 직접 쓴 파일이라 자동으로 바꾸지 않음",
                     _ => origin.Manual ? " · 고른 문구 없음" : origin.Problem!="" ? "" : origin.Dropped.Count>0 ? " · 넣을 공식 문구 없음"
-                        : " · 관찰된 행동에 맞는 공식 문구 없음"
-                }+(!origin.Manual && origin.Dropped.Count>0 ? $" · 효과가 없어 뺀 문구 {origin.Dropped.Count:N0}개" : "")
+                        : " · 자동으로 넣은 문구 없음"
+                }+(!origin.Manual && origin.Dropped.Count>0 ? $" · 효과 확인에서 뺀 문구 {origin.Dropped.Count:N0}개" : "")
                 +(origin.Problem=="unreachable" ? " · 공식 가이드를 가져오지 못함"
                     : origin.Problem=="unwritable" ? " · 가이드 파일을 쓰지 못함"
                     : origin.Problem=="changed" ? " · 공식 페이지에서 문구를 찾지 못해 그대로 둠" : "");
@@ -43,7 +43,7 @@ internal sealed partial class Dialog
         var parts=new List<string> {at.LocalDateTime.ToString("M'/'d HH:mm")+" 확인",$"모델 {results.Count:N0}개"};
         if(Count(FillOutcome.Written)>0)parts.Add($"파일을 채우거나 고침 {Count(FillOutcome.Written):N0}");
         if(results.Sum(r=>r.Added)>0)parts.Add($"넣은 문구 {results.Sum(r=>r.Added):N0}");
-        if(results.Sum(r=>r.Dropped)>0)parts.Add($"효과가 없어 뺀 문구 {results.Sum(r=>r.Dropped):N0}");
+        if(results.Sum(r=>r.Dropped)>0)parts.Add($"효과 확인에서 뺀 문구 {results.Sum(r=>r.Dropped):N0}");
         if(results.Sum(r=>r.Doubted)>0)parts.Add($"Claude 확인에서 걸러진 문구 {results.Sum(r=>r.Doubted):N0}");
         if(results.Count(r=>r.Unjudged)>0)parts.Add($"Claude에게 확인받지 못해 넣지 않음 {results.Count(r=>r.Unjudged):N0}");
         if(Count(FillOutcome.Unchanged)>0)parts.Add($"바뀐 것 없음 {Count(FillOutcome.Unchanged):N0}");
@@ -53,8 +53,20 @@ internal sealed partial class Dialog
         if(Count(FillOutcome.NoTexts)>0)parts.Add($"페이지에서 문구를 찾지 못함 {Count(FillOutcome.NoTexts):N0}");
         if(Count(FillOutcome.Failed)>0)parts.Add($"가져오거나 쓰지 못함 {Count(FillOutcome.Failed):N0}");
         if(Count(FillOutcome.NoRecord)>0)parts.Add($"채우기 기록을 읽지 못해 건너뜀 {Count(FillOutcome.NoRecord):N0}");
+        // The models that were passed over for a new text, with why. One that was passed over for another reason is counted above.
+        if(results.Count(r=>r.Few && r.Outcome is FillOutcome.Unchanged or FillOutcome.Written) is >0 and var few)
+            parts.Add($"도구를 쓴 메인 턴이 {GuideSources.MinTurns}개가 안 돼 새 문구를 찾지 않은 모델 {few:N0}");
         if(proposals>0)parts.Add($"새 제안 {proposals:N0}");
         return string.Join(" · ",parts);
+    }
+    // What a run changed by itself, for the person who was not there to see it: each text it added or took out, with
+    // the numbers of that day, and how many proposals are new. Null when it changed nothing.
+    internal static string? FillNews(IReadOnlyDictionary<string,GuideOrigin> origins,DateTimeOffset since,int proposals)
+    {
+        var lines=origins.OrderBy(o=>o.Key,StringComparer.Ordinal).SelectMany(o=>o.Value.History.Where(c=>c.At>=since && c.Kind is "added" or "removed" or "withdrawn")
+            .Select(c=>ChangeLine(o.Key,c))).Select(line=>line[(line.IndexOf(" · ",StringComparison.Ordinal)+3)..]).ToList();
+        if(proposals>0)lines.Add($"새 제안 {proposals:N0}개 · 설정 → 모델 가이드 열기 → 제안");
+        return lines.Count==0 ? null : string.Join("\n",lines);
     }
 
     static string SignalLabel(string signal)=>SignalLabels.FirstOrDefault(l=>l.Key==signal).Label ?? signal;
@@ -71,8 +83,10 @@ internal sealed partial class Dialog
             "unconfirmed" => $"넣지 않음 · {c.Section} · Claude가 읽은 {c.Read:N0}곳 중 {c.Real:N0}곳만 {SignalLabel(c.Signal)}에 해당",
             "conflict" => $"넣지 않음 · {c.Section} · 내 지시와 "+(c.Note=="opposed" ? "충돌" : "겹침")+" · 제안으로 돌림",
             "unclear" => $"넣지 않음 · {c.Section} · Claude의 답을 쓸 수 없어 7일 뒤 다시 물어봄",
-            "checked" => $"효과 확인 · {c.Section} · {moved} · "+(c.Note=="better" ? "줄어서 유지" : "줄지 않아 한 번 더 확인"),
-            "removed" => $"뺌 · {c.Section} · {moved} · "+(c.Note=="" ? "두 번 확인해도 줄지 않음" : $"줄지 않았고 {SignalLabel(c.Note)}이(가) 늘어남"),
+            "checked" => $"효과 확인 · {c.Section} · {moved} · "+(c.Rose!="" && (c.Fell || c.Note=="better") ? $"줄었지만 {SignalLabel(c.Rose)}이(가) 늘어 한 번 더 확인"
+                : c.Fell || c.Note=="better" ? "줄어서 유지" : "줄지 않아 한 번 더 확인"),
+            "removed" => $"뺌 · {c.Section} · {moved} · "+(c.Note=="" ? "두 번 확인해도 줄지 않음"
+                : c.Fell ? $"줄었지만 확인 두 번에서 다른 대상 행동이 늘어남({SignalLabel(c.Note)})" : $"줄지 않았고 {SignalLabel(c.Note)}이(가) 늘어남"),
             "withdrawn" => $"뺌 · {c.Section} · 공식 페이지에서 없어진 문구",
             "updated" => "고침 · 파일에 넣는 문구가 바뀜",
             "renewed" => $"효과 확인을 다시 시작 · {c.Section} · 공식 문구가 바뀜",
@@ -95,11 +109,12 @@ internal sealed partial class Dialog
         {
             string was=$"자동으로 넣음 {Day(watch.Added)} · 그때 {SignalLabel(watch.Signal)} 메인 턴 100개당 {watch.Rates.GetValueOrDefault(watch.Signal):0.#}";
             var last=watch.Checks.LastOrDefault();
-            if(last is {Better:true})return was+$" · {Day(last.At)} 확인 {last.Rate:0.#} · 줄어서 유지합니다.";
+            if(last is {Better:true,Rose:""})return was+$" · {Day(last.At)} 확인 {last.Rate:0.#} · 줄어서 유지합니다.";
             // A person's own choice of sections is never judged.
             if(origin.Manual)return was+" · 직접 고른 상태라 효과를 확인하지 않습니다.";
             if(theirs)return was+" · 직접 고친 파일이라 효과 확인을 멈췄습니다. 공식 문구로 되돌리면 그때부터 다시 셉니다.";
-            return last==null ? was+$" · {Day(watch.Next)} 이후, 가이드를 받은 뒤의 메인 턴이 {GuideSources.CheckTurns}개 이상이면 효과를 확인합니다."
+            return last==null ? was+$" · {Day(watch.Next)} 이후, 가이드를 받은 뒤의 메인 턴이 {GuideSources.CheckTurns}개 이상 쌓이면 효과를 확인합니다."
+                : last.Better ? was+$" · {Day(last.At)} 확인 {last.Rate:0.#} · 줄었지만 {SignalLabel(last.Rose)}이(가) 늘어 {Day(watch.Next)} 이후 한 번 더 확인합니다."
                 : was+$" · {Day(last.At)} 확인 {last.Rate:0.#} · 줄지 않아 {Day(watch.Next)} 이후 한 번 더 확인합니다.";
         }
         // What Claude said when it was asked before the section was added.
@@ -113,9 +128,10 @@ internal sealed partial class Dialog
             };
         // Put in by a release that did not keep the numbers of that day, so there is nothing to compare with.
         if(!origin.Manual && origin.Sections.Contains(section.Title))
-            return "넣을 때의 수치가 없어 효과를 확인하지 않습니다. ‘자동 선택으로’를 누르면 지금 관찰되는 행동으로 다시 고르고 그때부터 확인합니다.";
-        return origin.Dropped.FirstOrDefault(d=>d.Text==GuideSources.TextOf(section)) is {} dropped
-            ? $"효과가 확인되지 않아 {Day(dropped.At)}에 뺐습니다. 자동으로는 다시 넣지 않으며, 직접 고르면 넣습니다." : "";
+            return "넣을 때의 수치가 없어 효과를 확인하지 않습니다. ‘자동 선택으로’를 누르면 이 문구를 빼고 자동 채우기에 맡깁니다. 그 행동이 계속 관찰되면 자동 채우기가 다시 넣고 그때부터 확인합니다.";
+        return origin.Dropped.FirstOrDefault(d=>d.Text==GuideSources.TextOf(section)) is not {} dropped ? ""
+            : dropped.Fell ? $"이 행동은 줄었지만 확인 두 번에서 다른 대상 행동이 늘어 {Day(dropped.At)}에 뺐습니다. 자동으로는 다시 넣지 않으며, 직접 고르면 넣습니다."
+            : $"효과가 확인되지 않아 {Day(dropped.At)}에 뺐습니다. 자동으로는 다시 넣지 않으며, 직접 고르면 넣습니다.";
     }
 
     // Where each model's texts in the record were taken from.
@@ -196,7 +212,8 @@ internal sealed partial class Dialog
         list.Children.Add(Info("공식 가이드를 가져오는 중…"));
         d.body.Children.Add(list);
         var automatic=new Button {Content="자동 선택으로",Margin=new Thickness(0,0,9,0),IsEnabled=false,
-            ToolTip="직접 고른 것을 지우고, 최근 7일 세션에서 관찰된 행동에 맞는 항목을 넣습니다. 자동으로 넣은 문구는 7일 뒤 효과를 확인해 줄지 않으면 뺍니다."};
+            ToolTip="직접 고른 것을 지우고 자동 채우기에 맡깁니다. 자동 채우기는 최근 7일 세션에서 가장 많이 관찰된 행동의 문구를 모델마다 7일에 하나씩 넣고, "+
+                "넣은 뒤 효과를 확인해 줄지 않으면 뺍니다."+(owner.GuideReading ? " ‘Claude가 읽어 확인’을 켜 둔 동안에는 여기서 바로 넣지 않고, 다음 채우기에서 Claude가 읽은 뒤에 넣습니다." : "")};
         d.bottom.Children.Insert(0,automatic);
         d.accept.IsEnabled=false;
         // Shown only when the file holds a person's own words. A second press of the same button
@@ -231,7 +248,7 @@ internal sealed partial class Dialog
             // With the sections for which Claude's sentences stand in for a text the page does not give.
             var shown=GuideSources.WithRenderings(page!,origin);
             GuideSources.Carry(shown,origin);
-            var chosen=GuideSources.Choose(shown,origin,digest);
+            var chosen=GuideSources.Choose(shown,origin);
             if(page!.Effort!=null)
                 list.Children.Add(Info($"이 가이드가 시작점으로 드는 effort는 {page.Effort}입니다. effort는 RelayDeck이 바꾸지 않으며 세션에서 직접 고릅니다."));
             foreach(var section in shown.Sections)
@@ -249,6 +266,9 @@ internal sealed partial class Dialog
                         $" · 그 메인 턴이 {GuideSources.MinTurns}개 이상이고 {GuideSources.MinCount}회 이상, 세션 {GuideSources.MinSessions}개 이상이면 "+
                         (owner.GuideReading ? "Claude가 그 대화를 읽어 확인한 뒤에 자동으로 넣습니다."
                             : section.Signals.All(OfficialGuide.NeedsReading) ? "Claude 확인을 켠 경우에만 자동으로 넣습니다." : "자동으로 넣습니다.");
+                // Said only where it changes what happens: a section that would be added but for the length.
+                if(section.Signals.Count>0 && uncounted=="" && !origin.Manual && !origin.Sections.Contains(section.Title) && !GuideSources.HasRoom(shown,origin,section.Title))
+                    seen+=$"\n다만 지금은 자동으로 넣지 않습니다. 자동으로 넣는 문구는 파일이 {GuideSources.Room:N0}자를 넘지 않을 때까지만 넣습니다. 여기서 직접 고르면 {ModelGuides.Limit:N0}자까지 들어갑니다.";
                 string watched=WatchLine(origin,section,own);
                 string kind=(section.Rendered ? "\n공식 페이지에 예시 문구가 없어, 그 조언을 Claude가 한두 문장으로 옮긴 문구입니다." : "")+
                     (section.ForPeople ? "\n사용자와 직접 대화하는 세션에만 해당해, 파일에는 그 범위를 밝히는 한 줄을 앞에 붙입니다." : "");
@@ -309,7 +329,7 @@ internal sealed partial class Dialog
             try
             {
                 var result=sources.Apply(id,page,digest,auto ? null : boxes.Where(b=>b.Box.IsChecked==true).Select(b=>b.Title).ToArray(),
-                    automatic:auto,replace:theirs);
+                    automatic:auto,replace:theirs,reading:owner.GuideReading);
                 if(result.Outcome==FillOutcome.Kept)
                 {
                     d.problem.Text="가이드 파일을 바꾸지 못했습니다. 다른 프로그램에서 열려 있는지 확인한 뒤 다시 눌러 주세요.";
@@ -531,11 +551,13 @@ internal sealed partial class Dialog
                     "공식 가이드의 시작값과 다르면 그 메뉴에서 맞추세요. 값을 올리면 사용량이 늘어납니다."));
             if(digest.Models.Count!=0)
                 analysis.Children.Add(Info("신호는 살펴볼 곳을 알려 주는 추정치입니다. 일찍 멈춤은 응답이 끝난 뒤 ‘계속’ 같은 짧은 입력이 이어진 턴, "+
-                    "승인만 요청은 질문으로 끝난 뒤 ‘네’ 같은 짧은 답만 받은 턴, 말 없는 긴 작업은 설명 없이 도구 호출이 30번 넘게 이어진 턴, "+
+                    "승인만 요청은 질문으로 끝난 뒤 ‘네’ 같은 짧은 답만 받은 턴, 말 없는 긴 작업은 설명 없이 도구 호출이 30번 이상 이어진 턴, "+
                     "과한 위임은 서브에이전트를 5개 이상 띄운 턴입니다. 가이드는 세션이 도구를 쓸 때 전달되므로, 자동 채우기는 도구를 쓴 세션의 메인 턴만 봅니다. "+
-                    "그 턴이 20개 이상인 모델에서 같은 행동이 세션 2개 이상, 3번 이상 보일 때 그 문구를 모델마다 한 번에 하나씩 넣습니다. 넣은 지 7일 뒤, "+
+                    "그 턴이 20개 이상인 모델에서 같은 행동이 세션 2개 이상, 3번 이상 보일 때 그 문구를 모델마다 7일에 하나씩 넣습니다. 넣은 지 7일 뒤, "+
                     "가이드를 받은 뒤의 턴에서 그 행동이 30% 이상 줄지 않았으면 7일 뒤 한 번 더 확인하고, 그래도 줄지 않으면 뺍니다. "+
-                    "줄지 않은 채 다른 대상 행동이 늘었으면 그 확인에서 바로 뺍니다. 가이드를 받은 뒤의 메인 턴이 30개가 안 되면 확인을 미룹니다."+
+                    "줄지 않은 채 다른 대상 행동이 늘었으면 그 확인에서 바로 빼고, 줄었더라도 다른 대상 행동이 늘었으면 한 번 더 확인해 그때도 늘어 있으면 뺍니다. "+
+                    "가이드를 받은 뒤의 메인 턴은 여러 날에 걸쳐 더하며, 30개가 쌓일 때까지 확인을 미룹니다. "+
+                    "사용자 중단 가운데 다른 프로그램이 시작한 세션(sdk-cli)의 것은 대개 그 프로그램이 실행을 취소한 것입니다."+
                     (owner.GuideReading ? " ‘Claude가 읽어 확인’을 켜 둔 동안에는 횟수만으로 넣지 않고, Claude가 읽은 곳 가운데 세션 2개 이상의 3곳 이상에서 "+
                         "실제로 그 행동이라고 확인한 경우에만 넣습니다." : "")));
         }
@@ -622,6 +644,8 @@ public partial class MainWindow
     Task<IReadOnlyList<FillResult>>? guideFill;
     bool fillingGuides=>guideFill is {IsCompleted:false};
     string guideFillNote="";
+    bool guideFillPlanned;
+    string? guideFillNews; // what the last run changed by itself, until the daily run has said it
 
     // Reads the last seven days of sessions on this PC and the official pages, and fills the guide files.
     // A run that is already under way is joined, so whoever asked sees it end.
@@ -668,6 +692,8 @@ public partial class MainWindow
             var roots=GuideProjects();
             var sources=new GuideSources(Guides);
             var until=DateTimeOffset.Now;
+            var began=DateTimeOffset.UtcNow;
+            string? news=null;
             var reader=GuideReader();
             string[] homes=settings.Profiles.Select(p=>p.Directory).ToArray();
             // Before the sessions are read: without the record nothing would be filled, and the run comes back every hour.
@@ -679,9 +705,14 @@ public partial class MainWindow
             var results=await Task.Run(async ()=>{
                 Directory.CreateDirectory(Guides.Folder);
                 var scan=digest ?? GuideDigest.Scan(roots,until.AddDays(-7),until,token);
-                return await sources.Run(scan,token,judge:reader,files:reader==null ? null : GuideJudge.Instructions(homes,scan.Folders));
+                var done=await sources.Run(scan,token,judge:reader,files:reader==null ? null : GuideJudge.Instructions(homes,scan.Folders));
+                if(sources.Read() is {} record)news=Dialog.FillNews(record,began,sources.NewProposals);
+                return done;
             },token);
+            guideFillNews=news;
             guideFillNote=Dialog.FillSummary(results,DateTimeOffset.Now,sources.NewProposals);
+            // Kept for the next start: a run that did not go through is tried again and leaves the time as it was.
+            if(!results.Any(r=>r.Outcome is FillOutcome.Failed or FillOutcome.NoRecord))sources.Ran(until,guideFillNote);
             return results;
         }
         catch(Exception e) when(!token.IsCancellationRequested && e is not OperationCanceledException)
@@ -693,19 +724,39 @@ public partial class MainWindow
     }
     internal string GuideFillStatus()=>fillingGuides ? "세션 기록을 읽고 공식 가이드를 가져오는 중…"+(settings.JudgeModelGuides ? " Claude가 읽는 동안 몇 분 걸릴 수 있습니다." : "")
         : guideFillNote!="" ? guideFillNote
-        : settings.ApplyModelGuides && settings.FillModelGuides ? "자동 채우기 켜짐 · 실행 1분 뒤와 그 뒤 하루에 한 번 확인합니다."
+        : settings.ApplyModelGuides && settings.FillModelGuides ? "자동 채우기 켜짐 · 하루에 한 번 확인합니다. RelayDeck을 다시 켜도 마지막 확인에서 하루 뒤에 확인합니다."
         : "자동 채우기 꺼짐 · 이 버튼을 누를 때만 공식 가이드를 가져옵니다.";
 
-    // Once a day while the dashboard is open. A failed run waits an hour.
-    async void FillGuidesWhenDue(DateTimeOffset now)
+    // Once a day while the dashboard is open. A failed run waits an hour. Nobody is watching this run, so what it
+    // changed is said in a notification, where the person keeps the notification area icon.
+    internal async Task FillGuidesWhenDue(DateTimeOffset now)
     {
+        if(!guideFillPlanned)
+        {
+            // The first time after a start: a run that went through less than a day ago is not repeated, and what it
+            // found is shown until the next one. A time ahead of the clock was written when the clock was wrong.
+            guideFillPlanned=true;
+            if(new GuideSources(Guides).LastRun() is {} last && last.At<=DateTimeOffset.Now)
+            {
+                if(guideFillNote=="")guideFillNote=last.Note;
+                if(last.At.AddHours(24)>nextGuideFill)nextGuideFill=last.At.AddHours(24);
+            }
+        }
         if(!settings.ApplyModelGuides || !settings.FillModelGuides || fillingGuides || now<nextGuideFill)return;
         nextGuideFill=now.AddHours(24);
         try
         {
             if((await FillGuides(null,closed.Token)).Any(r=>r.Outcome is FillOutcome.Failed or FillOutcome.NoRecord))nextGuideFill=now.AddHours(1);
         }
-        catch(Exception) { nextGuideFill=now.AddHours(1); }
+        catch(Exception) { nextGuideFill=now.AddHours(1);return; }
+        if(guideFillNews is not {} news)return;
+        guideFillNews=null;
+        try
+        {
+            if(PostNotification!=null)PostNotification("모델 가이드\n"+news);
+            else tray?.Notify(news,"RelayDeck · 모델 가이드",false);
+        }
+        catch(Exception){DiagnosticsLog.Record(storageRoot,"tray","failed");}
     }
 
     internal string GuideStatus(bool enabled)

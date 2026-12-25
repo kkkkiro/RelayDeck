@@ -293,14 +293,14 @@ internal sealed partial class Dialog : Window
             Margin=new Thickness(0,12,0,0),VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
         d.body.Children.Add(guideFill);
         d.body.Children.Add(Info("하루에 한 번 Anthropic 문서 사이트에서 모델별 프롬프트 가이드를 가져와, 최근 7일 세션에서 실제로 관찰된 행동에 해당하는 "+
-            "공식 문구만 파일에 넣습니다. 직접 쓰거나 고친 파일은 바꾸지 않습니다. 요청에는 모델 ID와 RelayDeck 버전만 들어갑니다."));
+            "공식 문구만 모델마다 7일에 하나씩 파일에 넣습니다. 직접 쓰거나 고친 파일은 바꾸지 않습니다. 요청에는 모델 ID와 RelayDeck 버전만 들어갑니다."));
         var guideJudge=new CheckBox { Content="문구를 넣기 전에 Claude가 읽어 확인",IsChecked=current.JudgeModelGuides,
             Margin=new Thickness(0,12,0,0),VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
         d.body.Children.Add(guideJudge);
         d.body.Children.Add(Info("횟수만으로 넣지 않고, 그 행동이 세어진 대화의 짧은 발췌(요청, 마지막 응답, 다음 입력)를 Claude가 읽어 실제로 그 행동인지 확인한 뒤에 넣습니다. "+
             "내 지시 파일(CLAUDE.md, rules, agents, 메모리 색인)과 겹치거나 충돌하는 문구는 넣지 않고 제안으로 돌리며, 공식 가이드에 비추어 내 지시에서 고칠 곳도 제안합니다. "+
-            "읽을 내용은 이 PC의 Claude Code로, 로그인된 계정 하나(화면의 위에서부터 첫 계정)를 통해 Claude("+MainWindow.JudgeModel(current.GuideJudgeModel)+
-            ")에게 보내며 그 계정의 사용량을 조금 씁니다. 등록한 모든 계정의 세션 발췌와 지시 파일이 그 한 계정으로 보내집니다. "+
+            "읽을 내용은 이 PC의 Claude Code로, 로그인된 계정 하나(화면의 위에서부터 첫 계정, 그 계정이 답하지 않으면 그다음 계정)를 통해 Claude("+
+            MainWindow.JudgeModel(current.GuideJudgeModel)+")에게 보내며 그 계정의 사용량을 조금 씁니다. 등록한 모든 계정의 세션 발췌와 지시 파일이 그 계정으로 보내집니다. "+
             "RelayDeck은 발췌를 저장하지 않고 판단 결과의 숫자와 제안만 남깁니다."));
         void GuideChoices()
         {

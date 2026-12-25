@@ -70,7 +70,7 @@ public partial class MainWindow : Window
             var now=Now;
             Repaint();
             ScheduleCleanup();
-            if(testRoot==null)FillGuidesWhenDue(now);
+            if(testRoot==null)_=FillGuidesWhenDue(now);
             if(settings.Interval==0 || updating || active!=0 || cli==null || connectingResets) return;
             bool expired=accounts.Any(r=>r.Limits.Any(v=>v.Expired(now)));
             if(now>=nextRefresh || (expired && lastAttempt is {} t && now-t>TimeSpan.FromMinutes(1))) await RefreshAll();

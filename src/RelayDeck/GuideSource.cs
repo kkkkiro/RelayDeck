@@ -217,10 +217,19 @@ internal sealed class SectionWatch
     public DateTimeOffset Added { get; set; }
     // Per 100 of the main turns a guide could reach in the seven days before, for each behavior a text can be added for.
     public Dictionary<string,double> Rates { get; set; }=[];
+    public int Base { get; set; }              // the main turns those rates were out of. 0 in a record from before this was kept
     public List<SectionCheck> Checks { get; set; }=[];
     public string Text { get; set; }="";       // hash of the page's text on trial: another text starts over
     public DateTimeOffset Since { get; set; }  // sessions handed the guide from here on were reading that text
     public DateTimeOffset Next { get; set; }   // no look before this
+    // The turns handed this text that a later reading no longer reaches back to, added up since the text went in or
+    // since its last look. A model that is used little comes to its look once enough of them have come together.
+    public DateTimeOffset Through { get; set; }  // turns that began before this are in the sums, or were read at a look
+    public int KeptTurns { get; set; }
+    public Dictionary<string,int> Kept { get; set; }=[];         // how often each behavior was counted in them
+    // The sessions each showed in, as GuideDigest.SessionKey writes them: only as many as it takes to tell that
+    // there were enough.
+    public Dictionary<string,List<string>> KeptSessions { get; set; }=[];
 }
 internal sealed class SectionCheck
 {
@@ -228,6 +237,7 @@ internal sealed class SectionCheck
     public double Rate { get; set; }
     public int Turns { get; set; }
     public bool Better { get; set; }
+    public string Rose { get; set; }="";       // another counted behavior that had gone up at this look
 }
 // A section taken out because its behavior did not go down. It is not added again by itself
 // while the page offers the same text for it.
@@ -236,6 +246,8 @@ internal sealed class DroppedSection
     public string Title { get; set; }="";
     public string Text { get; set; }="";   // hash of the text that was tried
     public DateTimeOffset At { get; set; }
+    public bool Fell { get; set; }         // its own behavior had gone down: it went for what rose beside it
+    public string Rose { get; set; }="";
 }
 // What Claude said of a section when it was asked to read before the section was added.
 // Kind: confirmed; unconfirmed (the places read did not show the behavior); covered, opposed (the person's own
@@ -291,6 +303,9 @@ internal sealed class GuideChange
     public string Note { get; set; }="";
     public int Real { get; set; }   // added after reading, unconfirmed: the places that showed the behavior
     public int Read { get; set; }   // of this many read
+    public int Turns { get; set; }  // added: the main turns the count was out of; checked, removed: those the look was on
+    public bool Fell { get; set; }  // checked, removed: the section's own behavior had gone down
+    public string Rose { get; set; }=""; // checked, removed: another counted behavior that had gone up
 }
 
 // What RelayDeck knows about a guide file it filled: which sections are in it and what it last wrote there.
@@ -318,7 +333,8 @@ internal sealed class GuideOrigin
 internal enum FillOutcome { Unchanged,Written,Kept,NoPage,Failed,NoTexts,Removed,NoRecord }
 // Added, Dropped: sections put in for a behavior that was seen, and taken out because it did not go down.
 // Doubted: sections left out in this run because of what Claude read. Unjudged: one was left out because Claude could not be asked.
-internal sealed record FillResult(string Model,FillOutcome Outcome,int Sections,int Added=0,int Dropped=0,int Doubted=0,bool Unjudged=false);
+// Few: the model ran in the period, but too few turns for a behavior of its to count as seen, so no text was looked for.
+internal sealed record FillResult(string Model,FillOutcome Outcome,int Sections,int Added=0,int Dropped=0,int Doubted=0,bool Unjudged=false,bool Few=false);
 internal enum GuideOwner { Nobody,RelayDeck,Person }
 
 // Fills guide files from the official pages. A file a person wrote or changed is never overwritten
@@ -328,17 +344,46 @@ internal sealed class GuideSources(ModelGuides guides)
     // A behavior counts as seen when it turned up this often, in this many separate sessions, in the period read,
     // and the model ran at least this many turns of its own there. All of it among the turns a guide could reach.
     internal const int MinCount=3,MinSessions=2,MinTurns=20;
-    // A section added for a behavior is looked at again after this long, once the sessions that were given the guide
-    // have this many turns in the seven days read. It stays when the behavior there is at most this share of what it
-    // was. After this many looks without that, or one where another counted behavior rose by this factor, it is taken out.
+    // A section added for a behavior is looked at again after this long, once the turns that were handed its text
+    // have come to this many since it went in, or since the look before. It stays when the behavior there is at most
+    // this share of what it was. After this many looks without that, or one where another counted behavior rose by
+    // this factor as well, it is taken out. One whose own behavior fell while another rose is looked at once more,
+    // and goes when another has risen again.
     internal static readonly TimeSpan CheckAfter=TimeSpan.FromDays(7);
     internal const int CheckTurns=30,MaxFailed=2;
     internal const double Better=0.7,Worse=1.3;
-    // One section at a time, so that what each one does can be told apart. A little under a day, for the daily run.
-    internal static readonly TimeSpan AddEvery=TimeSpan.FromHours(20);
+    // One section for a model in the seven days a run reads, so that no turn is counted towards two of them and what
+    // each one does can be told apart. A few hours under that, for the daily run that falls on the seventh day.
+    internal static readonly TimeSpan AddEvery=TimeSpan.FromHours(7*24-4);
+    // A turn older than this is added to what the record keeps of a section on trial: what was said after it is in by
+    // then, and a run that is missed for a few days still finds it.
+    internal static readonly TimeSpan Settle=TimeSpan.FromDays(3);
     const int MaxHistory=60;
     static readonly object gate=new();
     string StateFile=>Path.Combine(guides.Folder,"sources.json");
+    string RunFile=>Path.Combine(guides.Folder,"state.json");
+
+    // Up to when the last run over every model had read the sessions, and what it said it did. Null when none has
+    // gone through, or the file can't be read. The daily run is a day after this, also when RelayDeck was closed in between.
+    public (DateTimeOffset At,string Note)? LastRun()
+    {
+        try
+        {
+            var file=new FileInfo(RunFile);
+            if(!file.Exists || file.Length>64*1024)return null;
+            using var doc=JsonDocument.Parse(File.ReadAllBytes(file.FullName));
+            return doc.RootElement.ValueKind==JsonValueKind.Object && DateTimeOffset.TryParse(doc.RootElement.Str("lastRun"),
+                System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out var at)
+                ? (at,doc.RootElement.Str("note")) : null;
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+    // Written after every run that went through, also one that changed nothing.
+    public void Ran(DateTimeOffset until,string note)
+    {
+        try { ModelGuides.Put(RunFile,JsonSerializer.Serialize(new {lastRun=until.ToString("o",System.Globalization.CultureInfo.InvariantCulture),note})); }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException) { }
+    }
 
     // The record, empty when there is none yet. Null when the file is there and can't be read: nothing may then
     // be saved over it, or one typing slip or a moment's lock would lose every model's record.
@@ -361,9 +406,17 @@ internal sealed class GuideSources(ModelGuides guides)
                         watch.Text??="";
                         if(watch.Since==default)watch.Since=watch.Added;
                         if(watch.Next==default)watch.Next=(watch.Checks.Count>0 ? watch.Checks[^1].At : watch.Added)+CheckAfter;
+                        foreach(var check in watch.Checks)check.Rose??="";
+                        // From before the turns were added up: those up to the last look were read at it.
+                        if(watch.Through==default)watch.Through=watch.Checks.Count>0 && watch.Checks[^1].At>watch.Since ? watch.Checks[^1].At : watch.Since;
+                        watch.Kept=new((watch.Kept ?? []).Where(k=>k.Value>0),StringComparer.Ordinal);
+                        watch.KeptSessions=new(watch.KeptSessions ?? [],StringComparer.Ordinal);
+                        if(watch.KeptTurns<0)watch.KeptTurns=0;
                     }
                     origin.Dropped=(origin.Dropped ?? []).Where(d=>d is {Title:not null,Text:not null}).ToList();
+                    foreach(var gone in origin.Dropped)gone.Rose??="";
                     origin.History=(origin.History ?? []).Where(c=>c is {Kind:not null,Section:not null,Signal:not null,Note:not null}).ToList();
+                    foreach(var change in origin.History)change.Rose??="";
                     origin.Written??="";
                     origin.Pending??="";
                     origin.Texts=new((origin.Texts ?? []).Where(t=>t.Value!=null),StringComparer.Ordinal);
@@ -400,24 +453,36 @@ internal sealed class GuideSources(ModelGuides guides)
     internal static string TextOf(GuideSection section)=>Hash(string.Join("\n\n",section.Texts));
     // The text was taken out before for doing nothing, under this heading or another.
     public static bool Gone(GuideOrigin origin,GuideSection section)=>origin.Dropped.Any(d=>d.Text==TextOf(section));
-    internal static bool Settled(SectionWatch watch)=>watch.Checks.LastOrDefault() is {Better:true};
+    internal static bool Settled(SectionWatch watch)=>watch.Checks.LastOrDefault() is {Better:true,Rose:""};
+    // How often turns ended with a question goes to Claude with the unneeded approvals, as something to weigh them by.
+    internal static string Support(string signal,ModelDigest digest)=>
+        signal=="approvalOnly" && digest.Reachable is {} reached && reached.Signals.GetValueOrDefault("questionEnd") is {} asks
+            ? $"{asks.Count} of this model's {reached.MainTurns} main turns in the period ended with a question"+
+                $" ({asks.Per100?.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture) ?? "0"} in 100). The desktop app tells a session to end with a "+
+                "question when the person has a decision to make, so ending with a question is not the behavior."
+            : "";
     // Put before a text that is about a person at the other end. The same file is given to subagents, which have none.
     internal const string ForPeople="When you are working with a person directly, and not running as a subagent:";
     // What goes in the file for these sections, in page order: the page's own texts. A section about a person at
     // the other end goes in whole, with its scope said once before it.
     static IEnumerable<string> Pieces(OfficialGuide page,IReadOnlyCollection<string> titles)=>
         page.Sections.Where(s=>titles.Contains(s.Title)).SelectMany(s=>s.ForPeople ? [ForPeople+"\n"+string.Join("\n\n",s.Texts)] : (IEnumerable<string>)s.Texts);
-    // Whether these sections' texts all go in the file. Compose leaves out a text that would take it past the limit.
-    static bool Fits(OfficialGuide page,IReadOnlyCollection<string> titles)
+    // How long a file may get by texts added on their own. A person's own choice may go up to what a hook can carry.
+    internal const int Room=6000;
+    // Whether these sections' texts all go in a file that is to stay this short.
+    static bool Fits(OfficialGuide page,IReadOnlyCollection<string> titles,int limit=Room)
     {
         int length=0;
         foreach(string piece in Pieces(page,titles))
         {
-            if(length+piece.Length+2>ModelGuides.Limit)return false;
+            if(length+piece.Length+2>limit)return false;
             length+=piece.Length+(length>0 ? 2 : 0);
         }
         return true;
     }
+    // Whether this section could still be added by itself to the file as it is made up now. For the picker.
+    public static bool HasRoom(OfficialGuide page,GuideOrigin origin,string title)=>
+        Fits(page,[..origin.Sections.Where(held=>held!=title && page.Sections.Any(s=>s.Title==held)),title]);
 
     // The page with the sections that have advice and no text of their own, for which Claude's sentences are
     // kept and the advice has not changed since. Those sections are then like any other.
@@ -426,11 +491,10 @@ internal sealed class GuideSources(ModelGuides guides)
             origin.Renderings.TryGetValue(s.Title,out var put) && put.Basis==Hash(s.Advice))
             .Select(s=>s with {Texts=[origin.Renderings[s.Title].Text],Rendered=true})]};
 
-    // What the picker starts from: the sections the file is made of and, unless a person picked them,
-    // the ones whose behavior is seen now.
-    public static IReadOnlyList<string> Choose(OfficialGuide page,GuideOrigin origin,ModelDigest? digest)=>
-        page.Sections.Where(s=>origin.Sections.Contains(s.Title) || (!origin.Manual && Observed(digest,s) && !Gone(origin,s)))
-            .Select(s=>s.Title).ToArray();
+    // What the picker starts from: the sections the file is made of. What is seen and not in the file yet is told
+    // beside its box, and is not ticked for the person: texts go in one at a time.
+    public static IReadOnlyList<string> Choose(OfficialGuide page,GuideOrigin origin)=>
+        page.Sections.Where(s=>origin.Sections.Contains(s.Title)).Select(s=>s.Title).ToArray();
 
     static void Log(GuideOrigin origin,GuideChange change)
     {
@@ -472,41 +536,97 @@ internal sealed class GuideSources(ModelGuides guides)
                     watch.Checks.Clear();
                     if(!origin.Manual)Log(origin,new() {At=time,Kind="renewed",Section=watch.Title,Signal=watch.Signal});
                 }
-                watch.Since=time;
-                watch.Next=time+CheckAfter;
+                Restart(watch,time);
                 continue;
             }
             // A time ahead of what a run could have set comes from a clock that was wrong once.
             if(watch.Since>time)watch.Since=time;
+            if(watch.Through>time)watch.Through=time;
             // Nothing is judged on the click that goes back to the automatic choice: it waits a week from there.
             if(automatic || watch.Next>time+CheckAfter)watch.Next=time+CheckAfter;
         }
     }
 
+    // The sessions read this text from here on: what was counted before says nothing about it.
+    static void Restart(SectionWatch watch,DateTimeOffset time)
+    {
+        watch.Since=watch.Through=time;
+        watch.Next=time+CheckAfter;
+        watch.KeptTurns=0;
+        watch.Kept.Clear();
+        watch.KeptSessions.Clear();
+    }
+    // What the turns that were handed a section's text showed since it went in, or since its last look.
+    sealed record Shown(int Turns,IReadOnlyDictionary<string,(int Count,int Sessions)> Signals)
+    {
+        public double Rate(string signal)=>Turns==0 || !Signals.TryGetValue(signal,out var seen) ? 0 : Math.Round(1000d*seen.Count/Turns)/10;
+        public bool Seen(string signal)=>Signals.TryGetValue(signal,out var seen) && seen.Count>=MinCount && seen.Sessions>=MinSessions;
+    }
+    // Up to when a reading goes, for the turns of a watch: the time its sessions were read up to, where it says so.
+    static DateTimeOffset ReadUntil(ModelDigest? all,DateTimeOffset time)=>all is {Until:var read} && read!=default && read<time ? read : time;
+    // Adds up the turns that were handed a section's text: those the record keeps from the readings before, and those
+    // this reading holds. The ones old enough are moved to the record here, each once, by when it began. A turn
+    // that began after the sessions were read up to is left for the next reading, which has all of it. One reading
+    // numbers its sessions afresh, so the record keeps the short keys of the sessions a behavior showed in.
+    static Shown Gather(SectionWatch watch,ModelDigest? all,DateTimeOffset time)
+    {
+        var until=ReadUntil(all,time);
+        if(until-Settle is var old && old>watch.Through)
+        {
+            if(all?.GuidedSince(watch.Since,watch.Through,old) is {} past)
+            {
+                watch.KeptTurns+=past.MainTurns;
+                foreach(var (name,seen) in past.Signals)
+                {
+                    watch.Kept[name]=watch.Kept.GetValueOrDefault(name)+seen.Count;
+                    if(!watch.KeptSessions.TryGetValue(name,out var held))watch.KeptSessions[name]=held=[];
+                    foreach(string key in past.Marked?.GetValueOrDefault(name) ?? [])
+                        if(held.Count<MinSessions && !held.Contains(key))held.Add(key);
+                }
+            }
+            watch.Through=old;
+        }
+        var live=all?.GuidedSince(watch.Since,watch.Through,until<time ? until : DateTimeOffset.MaxValue);
+        // In how many sessions: those of the record and of this reading together, and no fewer than this reading counted.
+        int Sessions(string name)=>Math.Max(live?.Signals.GetValueOrDefault(name)?.Sessions ?? 0,
+            (watch.KeptSessions.GetValueOrDefault(name) ?? []).Union(live?.Marked?.GetValueOrDefault(name) ?? []).Count());
+        return new(watch.KeptTurns+(live?.MainTurns ?? 0),watch.Kept.Keys.Concat(live?.Signals.Keys ?? []).Distinct().ToDictionary(name=>name,name=>(
+            watch.Kept.GetValueOrDefault(name)+(live?.Signals.GetValueOrDefault(name)?.Count ?? 0),Sessions(name))));
+    }
+
     // Looks again at each section that was added for a behavior. A section whose behavior went down stays for good.
-    // One that did nothing twice, or did nothing while another counted behavior rose, is taken out. Returns how many were.
-    // Only the turns that were handed the guide since the text was put in the file are read for this.
+    // One that did nothing twice, or did nothing while another counted behavior rose, is taken out. One whose behavior
+    // went down while another rose is looked at once more, and taken out when another has risen then too: a text is
+    // not kept at the cost of another behavior, nor thrown out on one look that may be chance. Returns how many went.
+    // Only the turns that were handed the guide since the text was put in the file are read for this, added up over
+    // the runs since then.
     static int Evaluate(GuideOrigin origin,ModelDigest? all,List<string> sections,DateTimeOffset time)
     {
         int dropped=0;
         foreach(var watch in origin.Watch.ToArray())
         {
-            if(Settled(watch) || time<watch.Next)continue;
-            if(all?.GuidedSince(watch.Since) is not {} digest || digest.MainTurns<CheckTurns)continue;
-            double before=watch.Rates.GetValueOrDefault(watch.Signal),rate=Rate(digest,watch.Signal);
+            if(Settled(watch))continue;
+            var shown=Gather(watch,all,time);
+            if(time<watch.Next || shown.Turns<CheckTurns)continue;
+            double before=watch.Rates.GetValueOrDefault(watch.Signal),rate=shown.Rate(watch.Signal);
             bool better=rate<=before*Better;
-            watch.Checks.Add(new() {At=time,Rate=rate,Turns=digest.MainTurns,Better=better});
+            string rose=OfficialGuide.Counted.FirstOrDefault(other=>other!=watch.Signal && watch.Rates.ContainsKey(other) && shown.Seen(other) &&
+                shown.Rate(other)>=Math.Max(watch.Rates[other]*Worse,watch.Rates[other]+1)) ?? "";
+            watch.Checks.Add(new() {At=time,Rate=rate,Turns=shown.Turns,Better=better,Rose=rose});
+            // The next look is on the turns from here on.
+            watch.KeptTurns=0;
+            watch.Kept.Clear();
+            watch.KeptSessions.Clear();
+            if(ReadUntil(all,time) is var read && read>watch.Through)watch.Through=read;
             watch.Next=time+CheckAfter;
-            string? worse=better ? null : OfficialGuide.Counted.FirstOrDefault(other=>other!=watch.Signal && watch.Rates.ContainsKey(other) && Seen(digest,other) &&
-                Rate(digest,other)>=Math.Max(watch.Rates[other]*Worse,watch.Rates[other]+1));
-            bool drop=!better && (worse!=null || watch.Checks.Count(c=>!c.Better)>=MaxFailed);
+            bool drop=rose!="" ? !better || watch.Checks.Count(c=>c.Rose!="")>=MaxFailed : !better && watch.Checks.Count(c=>!c.Better)>=MaxFailed;
             Log(origin,new() {At=time,Kind=drop ? "removed" : "checked",Section=watch.Title,Signal=watch.Signal,Before=before,Rate=rate,
-                Note=better ? "better" : worse ?? ""});
+                Note=drop ? rose : better ? "better" : "",Turns=shown.Turns,Fell=better,Rose=rose});
             if(!drop)continue;
             sections.Remove(watch.Title);
             origin.Watch.Remove(watch);
             origin.Dropped.RemoveAll(d=>d.Title==watch.Title || d.Text==watch.Text);
-            origin.Dropped.Add(new() {Title=watch.Title,Text=watch.Text,At=time});
+            origin.Dropped.Add(new() {Title=watch.Title,Text=watch.Text,At=time,Fell=better,Rose=rose});
             dropped++;
         }
         return dropped;
@@ -523,15 +643,16 @@ internal sealed class GuideSources(ModelGuides guides)
             .Where(s=>!sections.Contains(s.Title) && !Gone(origin,s) && Trigger(all,s,reading)!=null)
             .OrderByDescending(s=>digest.Signals[Trigger(all,s,reading)!].Count).ThenByDescending(s=>digest.Signals[Trigger(all,s,reading)!].Sessions).ToArray();
 
-    // Adds the section whose behavior is seen most. every: all of them at once, when a person asked for the automatic choice.
-    // judged: what Claude said of the sections it read for. Then only a section it confirmed is added.
-    static int Add(OfficialGuide page,GuideOrigin origin,ModelDigest? all,List<string> sections,DateTimeOffset time,bool every,Judgement? judged=null)
+    // Adds the section whose behavior is seen most, and no more than that one: what each text does is told apart by
+    // adding them one at a time. judged: what Claude said of the sections it read for. Then only a section it confirmed is added.
+    // afresh: a person went back to the automatic choice with no text on trial, so the first one need not wait.
+    static int Add(OfficialGuide page,GuideOrigin origin,ModelDigest? all,List<string> sections,DateTimeOffset time,Judgement? judged=null,bool afresh=false)
     {
-        if(all?.Reachable is not {} digest || (!every && !Due(origin,time)))return 0;
+        if(all?.Reachable is not {} digest || (!afresh && !Due(origin,time)))return 0;
         int added=0;
         foreach(var section in Candidates(page,origin,all,sections,judged!=null))
         {
-            // A text that does not fit would be on trial without a session ever reading it.
+            // An added text keeps the file short. One that does not fit would be on trial without a session ever reading it.
             if(!Fits(page,[..sections,section.Title]))continue;
             SectionVerdict? read=null;
             if(judged!=null && (!judged.Verdicts.TryGetValue(section.Title,out read) || read.Kind!="confirmed" || read.Text!=TextOf(section)))continue;
@@ -539,12 +660,12 @@ internal sealed class GuideSources(ModelGuides guides)
             sections.Add(section.Title);
             origin.Watch.RemoveAll(w=>w.Title==section.Title);
             origin.Dropped.RemoveAll(d=>d.Title==section.Title);
-            origin.Watch.Add(new() {Title=section.Title,Signal=signal,Added=time,Text=TextOf(section),Since=time,Next=time+CheckAfter,
-                Rates=OfficialGuide.Counted.Append(signal).Distinct().ToDictionary(name=>name,name=>Rate(digest,name))});
-            Log(origin,new() {At=time,Kind="added",Section=section.Title,Signal=signal,Count=digest.Signals[signal].Count,
+            origin.Watch.Add(new() {Title=section.Title,Signal=signal,Added=time,Text=TextOf(section),Since=time,Through=time,Next=time+CheckAfter,
+                Base=digest.MainTurns,Rates=OfficialGuide.Counted.Append(signal).Distinct().ToDictionary(name=>name,name=>Rate(digest,name))});
+            Log(origin,new() {At=time,Kind="added",Section=section.Title,Signal=signal,Count=digest.Signals[signal].Count,Turns=digest.MainTurns,
                 Sessions=digest.Signals[signal].Sessions,Rate=Rate(digest,signal),Note=read==null ? "" : "read",Real=read?.Real ?? 0,Read=read?.Read ?? 0});
             added++;
-            if(!every)break;
+            break;
         }
         if(added>0)origin.LastAdded=time;
         return added;
@@ -584,8 +705,9 @@ internal sealed class GuideSources(ModelGuides guides)
     // picked: the person's own choice of sections. automatic: go back to choosing by what is seen.
     // replace: the person agreed to lose what they wrote in the file. now: the time of this run, for the checks.
     // judged: what Claude read for this run, when the person has turned that on. Then a section is added only if Claude confirmed it.
+    // reading: the person has turned that on, for the click that goes back to the automatic choice, where nothing was read.
     public FillResult Apply(string id,OfficialGuide page,ModelDigest? digest,IReadOnlyCollection<string>? picked=null,
-        bool automatic=false,bool replace=false,DateTimeOffset? now=null,Judgement? judged=null)
+        bool automatic=false,bool replace=false,DateTimeOffset? now=null,Judgement? judged=null,bool reading=false)
     {
         lock(gate)
         {
@@ -688,7 +810,13 @@ internal sealed class GuideSources(ModelGuides guides)
                             Log(origin,new() {At=time,Kind=verdict.Kind is "unconfirmed" or "unclear" ? verdict.Kind : "conflict",Section=verdict.Title,Signal=verdict.Signal,
                                 Real=verdict.Real,Read=verdict.Read,Note=verdict.Kind is "unconfirmed" or "unclear" ? "" : verdict.Kind});
                         }
-                    added=Add(page,origin,digest,sections,time,automatic,automatic ? null : judged);
+                    // The click back to the automatic choice does what a run would: one text, for what is seen most, and
+                    // at once when no text added before it is still on trial. Where Claude is to read first, the click
+                    // adds none on the count alone, and the next run reads and adds.
+                    bool afresh=automatic && origin.Watch.All(Settled);
+                    added=automatic && reading ? 0 : Add(page,origin,digest,sections,time,automatic ? null : judged,afresh);
+                    // The run that reads need not wait either.
+                    if(afresh && reading)origin.LastAdded=null;
                 }
             }
             origin.Watch.RemoveAll(w=>!sections.Contains(w.Title));
@@ -705,11 +833,7 @@ internal sealed class GuideSources(ModelGuides guides)
                 origin=Open(kept);
                 Render(origin);
                 origin.Pending="";
-                foreach(var watch in origin.Watch.Where(w=>!Settled(w)))
-                {
-                    watch.Since=time;
-                    watch.Next=time+CheckAfter;
-                }
+                foreach(var watch in origin.Watch.Where(w=>!Settled(w)))Restart(watch,time);
                 Save(kept);
                 return new(id,FillOutcome.Kept,origin.Sections.Count);
             }
@@ -811,7 +935,7 @@ internal sealed class GuideSources(ModelGuides guides)
                 Lost(true);
                 continue;
             }
-            if(await judge.Confirm(signal,excerpts,token).ConfigureAwait(false) is not {} reading)
+            if(await judge.Confirm(signal,excerpts,token,Support(signal,digest)).ConfigureAwait(false) is not {} reading)
             {
                 if(Lost(judge.Answered))break;
                 continue;
@@ -938,12 +1062,18 @@ internal sealed class GuideSources(ModelGuides guides)
             .Where(id=>ModelGuides.Normalize(id)==id).Distinct(StringComparer.Ordinal).ToArray())
         {
             token.ThrowIfCancellationRequested();
-            results.Add(await Refresh(id,digest.Models.FirstOrDefault(m=>m.Model==id),token,now,judge,files,pages).ConfigureAwait(false));
+            var model=digest.Models.FirstOrDefault(m=>m.Model==id);
+            results.Add(await Refresh(id,model,token,now,judge,files,pages).ConfigureAwait(false) with {Few=model is {MainTurns:>0} and not {Reachable.MainTurns:>=MinTurns}});
         }
         NewProposals=0;
         if(Read() is {} state)
+        {
+            // A model whose texts the person picks is not looked over for a new one, however much it ran.
+            for(int i=0;i<results.Count;i++)
+                if(results[i].Few && state.GetValueOrDefault(results[i].Model) is {Manual:true})results[i]=results[i] with {Few=false};
             try { NewProposals=await Propose(digest,state,pages,now ?? DateTimeOffset.UtcNow,judge,files ?? [],token).ConfigureAwait(false); }
             catch(Exception e) when(!token.IsCancellationRequested && e is IOException or UnauthorizedAccessException) { }
+        }
         return results;
     }
 
