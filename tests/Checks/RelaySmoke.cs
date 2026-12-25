@@ -23,7 +23,7 @@ internal static class RelaySmoke
     }
     public static int Run(string mode)
     {
-        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch" or "guides"))return 2;
+        if(mode is not ("desktop" or "desktop-switch" or "desktop-keep" or "desktop-preflight" or "desktop-manage" or "switch" or "reset" or "cancel" or "disabled" or "throttle" or "empty" or "settings" or "help" or "rename" or "independent" or "external" or "grants" or "reset-batch" or "guides" or "guides-reading"))return 2;
         var root=Path.GetFullPath("artifacts/Checks/relay "+mode+" "+Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(root);
         var opts=new Preferences {AutoSwitch=mode!="disabled",PreferSoonestReset=mode=="reset",Folder=root,Executable=Environment.ProcessPath!,Interval=0};
@@ -44,7 +44,7 @@ internal static class RelaySmoke
         Environment.SetEnvironmentVariable("RELAYDECK_SMOKE_MODE",mode);
         var app=new Application();
         if(mode=="reset-batch")return ResetWebChecks.Batch(app,opts,root,report);
-        if(mode=="guides")return GuideChecks.Window(app,opts,root,report);
+        if(mode is "guides" or "guides-reading")return GuideChecks.Window(app,opts,root,report,mode=="guides-reading");
         if(mode is "settings" or "rename" or "help" or "grants")return SettingsTest(app,opts,report,mode);
         if(mode.StartsWith("desktop"))return DesktopTest(app,opts,root,report,mode);
         var window=new MainWindow(opts,false,root){ShowInTaskbar=false,ShowActivated=false,Opacity=0};
@@ -735,14 +735,21 @@ internal static class RelaySmoke
                             box.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                         }
                         if(enabled && restored)priority[soonest ? 1 : 0].IsChecked=true;
-                        if(enabled && soonest)Capture(dialog,"settings.png");
+                        if(enabled && soonest)
+                        {
+                            Capture(dialog,"settings.png");
+                            // The model guide choices are below the fold.
+                            boxes.Single(b=>b.Content as string=="문구를 넣기 전에 Claude가 읽어 확인").BringIntoView(new Rect(0,0,10,160));
+                            dialog.UpdateLayout();
+                            Capture(dialog,"settings-guides.png");
+                        }
                         Find<Button>(dialog).Single(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }),System.Windows.Threading.DispatcherPriority.Loaded);
                     window.Settings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     var read=Preferences.Load(opts.Folder);
                     if(!restored || read.AutoSwitch!=enabled || read.SwitchAccounts.Count!=3 ||
                         !read.KeepInTray || !read.LimitNotifications || read.BackupDays!=30 || read.BackupMiB!=512 ||
-                        read.PreferSoonestReset!=soonest || !read.ShowRemainingTime || !read.ApplyModelGuides || !read.FillModelGuides ||
+                        read.PreferSoonestReset!=soonest || !read.ShowRemainingTime || !read.ApplyModelGuides || !read.FillModelGuides || !read.JudgeModelGuides ||
                         ModelGuides.PluginUrl(Path.Combine(opts.Folder,"GuidePlugin"))==null ||
                         (enabled && !window.RelayText.Text.Contains(Ui.SwitchPriority(soonest))) ||
                         (window.RelayPanel.Visibility==Visibility.Visible)!=enabled)throw new Exception("settings not applied");

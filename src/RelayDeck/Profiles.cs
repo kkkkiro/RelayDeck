@@ -25,6 +25,9 @@ internal sealed class Preferences
     public bool PreferSoonestReset { get; set; }
     public bool ApplyModelGuides { get; set; }
     public bool FillModelGuides { get; set; }
+    // Before a text is added by itself, Claude reads short excerpts of the sessions and the person's own instruction files.
+    public bool JudgeModelGuides { get; set; }
+    public string GuideJudgeModel { get; set; } = "haiku";
     public HashSet<string> SwitchAccounts { get; set; } = [];
     public List<Profile> Profiles { get; set; } = [];
     public HashSet<string> ResetWebProfiles { get; set; } = [];

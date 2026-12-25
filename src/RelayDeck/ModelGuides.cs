@@ -46,20 +46,62 @@ internal sealed class ModelGuides(string root)
         return m.Length<=96 && Regex.IsMatch(m,@"^claude-[a-z0-9-]+\z") ? m : null;
     }
 
-    public Dictionary<string,string> Aliases()
+    // aliases.json is a person's to write. What RelayDeck saw the short names run as is kept in a file of its own.
+    string SeenAliases=>Path.Combine(Folder,"aliases.seen.json");
+    // The names in the file, none when there is no file or it holds nothing that can be used.
+    // Null when the file is there and can't be opened just now.
+    static Dictionary<string,string>? TryReadAliases(string path)
     {
-        var result=new Dictionary<string,string>(DefaultAliases,StringComparer.OrdinalIgnoreCase);
+        var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var file=new FileInfo(Path.Combine(Folder,"aliases.json"));
+            var file=new FileInfo(path);
             if(!file.Exists || file.Length>64*1024)return result;
             using var doc=JsonDocument.Parse(File.ReadAllBytes(file.FullName));
             if(doc.RootElement.ValueKind!=JsonValueKind.Object)return result;
             foreach(var pair in doc.RootElement.EnumerateObject())
                 if(pair.Value.ValueKind==JsonValueKind.String)result[pair.Name.Trim()]=pair.Value.GetString()!;
         }
-        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException) { }
+        catch(Exception e) when(e is FileNotFoundException or JsonException) { }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException) { return null; }
         return result;
+    }
+    static Dictionary<string,string> ReadAliases(string path)=>TryReadAliases(path) ?? new(StringComparer.OrdinalIgnoreCase);
+    // Only the short names the Agent tool knows, and only as a model ID: this file is not a person's to extend.
+    static Dictionary<string,string> Known(Dictionary<string,string> read)=>new(
+        read.Where(p=>DefaultAliases.ContainsKey(p.Key) && Normalize(p.Value)==p.Value),StringComparer.OrdinalIgnoreCase);
+    Dictionary<string,string> Learned()=>Known(ReadAliases(SeenAliases));
+
+    public Dictionary<string,string> Aliases()
+    {
+        var result=new Dictionary<string,string>(DefaultAliases,StringComparer.OrdinalIgnoreCase);
+        foreach(var pair in Learned())result[pair.Key]=pair.Value;
+        foreach(var pair in ReadAliases(Path.Combine(Folder,"aliases.json")))result[pair.Key]=pair.Value;
+        return result;
+    }
+
+    // Takes in what the short names ran as in the sessions read: the model most subagents ran on, when that
+    // was at least three runs and two in three of them. A name that was not seen enough keeps what it had.
+    // Returns whether anything changed.
+    public bool Learn(IReadOnlyDictionary<string,IReadOnlyDictionary<string,int>> observed)
+    {
+        // A file that can't be opened just now is not written over: the names learned before would be lost.
+        // One that is damaged is RelayDeck's own to write again.
+        if(TryReadAliases(SeenAliases) is not {} read)return false;
+        var learned=Known(read);
+        bool changed=false;
+        foreach(var (alias,ran) in observed)
+        {
+            if(!DefaultAliases.TryGetValue(alias,out var usual) || ran.Count==0)continue;
+            var most=ran.OrderByDescending(p=>p.Value).ThenBy(p=>p.Key,StringComparer.Ordinal).First();
+            if(Normalize(most.Key)!=most.Key || most.Value<3 || most.Value*3<ran.Values.Sum()*2)continue;
+            string name=alias.ToLowerInvariant();
+            if(most.Key==usual)changed|=learned.Remove(name);
+            else if(learned.GetValueOrDefault(name)!=most.Key){learned[name]=most.Key;changed=true;}
+        }
+        if(changed)Put(SeenAliases,JsonSerializer.Serialize(learned.OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary(p=>p.Key,p=>p.Value),
+            new JsonSerializerOptions {WriteIndented=true}));
+        return changed;
     }
 
     public string? Resolve(string? model)
@@ -277,12 +319,22 @@ internal sealed class ModelGuides(string root)
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return null; }
     }
+    // For a Desktop that is about to start: names the plugin folder in its environment, or takes it out.
+    public static void SetPlugin(System.Diagnostics.ProcessStartInfo start,(string Folder,bool Use)? guides)
+    {
+        if(guides is not var (folder,use))return;
+        start.Environment.TryGetValue(PluginVariable,out var before);
+        if(PluginFolders(before,folder,use) is {} folders)start.Environment[PluginVariable]=folders;
+        else start.Environment.Remove(PluginVariable);
+    }
+    // The variable is a list, so a folder with the separator in its path cannot be named in it.
+    public static bool PluginNameable(string folder)=>!folder.Contains(Path.PathSeparator);
     // The variable's value with this plugin folder added once at the end, or taken out. Null when nothing is left.
     public static string? PluginFolders(string? current,string folder,bool add)
     {
         var folders=(current ?? "").Split(Path.PathSeparator,StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
             .Where(f=>!f.Equals(folder,StringComparison.OrdinalIgnoreCase)).ToList();
-        if(add)folders.Add(folder);
+        if(add && PluginNameable(folder))folders.Add(folder);
         return folders.Count==0 ? null : string.Join(Path.PathSeparator,folders);
     }
 

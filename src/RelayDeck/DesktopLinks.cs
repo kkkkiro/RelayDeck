@@ -37,7 +37,7 @@ internal static class DesktopLinks
                 Tell("Claude Desktop이 여러 개 열려 있어 링크를 보낼 창을 정할 수 없습니다. 사용할 Claude 창을 화면에 띄운 뒤 다시 시도하세요.");
                 return true;
             }
-            using var process=Process.Start(Options(app,target,link)) ?? throw new IOException();
+            using var process=Process.Start(Options(app,target,link,Guides(Preferences.Root))) ?? throw new IOException();
         }
         catch(Exception)
         {
@@ -70,10 +70,25 @@ internal static class DesktopLinks
         return null;
     }
 
-    internal static ProcessStartInfo Options(string app,DesktopProfile profile,string link)
+    // When a link opens a Desktop that was not running, its Code sessions get the model guides as well.
+    // This process is not the dashboard: it reads whether the feature is on and names the plugin folder the
+    // dashboard wrote. The hooks answer once the dashboard runs, and do nothing until then.
+    internal static (string Folder,bool Use)? Guides(string root)
+    {
+        try
+        {
+            string plugin=Path.Combine(root,"GuidePlugin");
+            // Off: the folder is taken out of a value this process inherited, as the dashboard's own launch does.
+            return (plugin,Preferences.Load(root).ApplyModelGuides && ModelGuides.PluginUrl(plugin)!=null);
+        }
+        catch(Exception) { return null; }
+    }
+
+    internal static ProcessStartInfo Options(string app,DesktopProfile profile,string link,(string Folder,bool Use)? guides=null)
     {
         if(!IsLink(link))throw new InvalidDataException();
         var start=new ProcessStartInfo(app){UseShellExecute=false};
+        ModelGuides.SetPlugin(start,guides);
         if(!profile.Default)start.ArgumentList.Add("--user-data-dir="+profile.Data);
         // Same separator as Claude's own registration: a link can never become a switch.
         start.ArgumentList.Add("--");

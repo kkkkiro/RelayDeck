@@ -117,12 +117,7 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
         var start=new ProcessStartInfo(app??ApplicationPath()){UseShellExecute=false};
         if(!Default)start.ArgumentList.Add("--user-data-dir="+Data);
         Claude.SetAccount(start,Config);
-        if(guides is var (folder,use))
-        {
-            start.Environment.TryGetValue(ModelGuides.PluginVariable,out var before);
-            if(ModelGuides.PluginFolders(before,folder,use) is {} folders)start.Environment[ModelGuides.PluginVariable]=folders;
-            else start.Environment.Remove(ModelGuides.PluginVariable);
-        }
+        ModelGuides.SetPlugin(start,guides);
         // Claude Code's optional subprocess scrub strips CLAUDE_CONFIG_DIR as
         // well as secrets. Don't turn a user's security setting off to launch.
         if(start.Environment.TryGetValue("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",out var scrub) &&

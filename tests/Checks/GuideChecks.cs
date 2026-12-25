@@ -6,7 +6,7 @@ using RelayDeck;
 
 // Model guides: file lookup, hook replies, the loopback receiver and the transcript digest.
 // Every transcript and guide here is made up for the check.
-internal static class GuideChecks
+internal static partial class GuideChecks
 {
     const string Fable="claude-fable-5-2",Opus="claude-opus-5-6",Sonnet="claude-sonnet-5-6",Haiku="claude-haiku-5-5";
 
@@ -21,6 +21,8 @@ internal static class GuideChecks
         Digest(check,root);
         Desktop(check,root);
         Sources(check,root);
+        Watch(check,root);
+        Reading(check,root);
     }
 
     static void Names(Action<bool,string> check,string root)
@@ -291,6 +293,9 @@ internal static class GuideChecks
             Row(new {type="mode",mode="default"}),
             User("예전 요청",old:true),
             Says(Fable,"예전 응답입니다.","end_turn",old:true),
+            // A guide handed over before the period. Its turns count from then, for whoever asks from that far back.
+            Row(new {type="attachment",timestamp=At(old:true),attachment=new {type="hook_additional_context",hookEvent="PreToolUse",hookName="PreToolUse:Bash",
+                content=new[]{"<model-guide model=\"claude-fable-5-2\">\nAn earlier text.\n</model-guide>"}}}),
             Row(new {type="user",timestamp=At(),isMeta=true,message=new {role="user",content="meta"}}),
             User("<system-reminder>not typed</system-reminder>",human:false),
             User("작업해줘"),
@@ -304,6 +309,9 @@ internal static class GuideChecks
         rows.Add(User("다음 작업 부탁"));
         rows.Add(Says(Fable,"나눠서 맡깁니다.","tool_use",uses:[Use("Agent","toolu_a1",new {model="OPUS",prompt="p"}),Use("Agent","toolu_a2"),
             Use("Agent","toolu_a3"),Use("Agent","toolu_a4"),Use("Agent","toolu_a5",new {model="claude-haiku-5-5"})]));
+        // What RelayDeck's hook added to this conversation in its fourth turn, as Claude Code records it.
+        rows.Add(Row(new {type="attachment",timestamp=At(),attachment=new {type="hook_additional_context",hookEvent="PreToolUse",hookName="PreToolUse:Agent",
+            content=new[]{"<model-guide model=\"claude-fable-5-2\">\nStanding adjustments.\n</model-guide>"}}}));
         rows.Add(Row(new {type="user",timestamp=At(),message=new {role="user",content=new object[]{new {type="tool_result",tool_use_id="toolu_a1",content="[Request interrupted by user] quoted in a result"}}}}));
         rows.Add(Says(Fable,"끝.","end_turn"));
         rows.Add(User("[Request interrupted by user]",human:false));
@@ -325,7 +333,11 @@ internal static class GuideChecks
         File.WriteAllLines(stale,[User("old file"),Says(Sonnet,"old file","end_turn")]);
         File.SetLastWriteTimeUtc(stale,since.UtcDateTime.AddDays(-3));
         string second=Path.Combine(Directory.CreateDirectory(Path.Combine(b,"C--other")).FullName,Guid.NewGuid()+".jsonl");
-        File.WriteAllText(second,"{\"type\":\"user\",\"big\":\""+new string('q',8_100_000)+"\"}\n"+User("hello")+"\r\n"+Says(Haiku,"hi","end_turn","medium"));
+        // This session only talks about the tag: in a message, in another hook's text, and in a row of another kind.
+        File.WriteAllText(second,"{\"type\":\"user\",\"big\":\""+new string('q',8_100_000)+"\"}\n"+User("hello <model-guide model=\"claude-haiku-5-5\"> quoted")+"\r\n"+
+            Says(Haiku,"hi","end_turn","medium")+"\n"+
+            Row(new {type="attachment",timestamp=At(),attachment=new {type="hook_additional_context",content=new[]{"A note on <model-guide model=\"claude-haiku-5-5\"> blocks."}}})+"\n"+
+            Row(new {type="attachment",timestamp=At(),attachment=new {type="hook_success",content=new[]{"<model-guide model=\"claude-haiku-5-5\">\nNot from a hook's context."}}}));
 
         var digest=GuideDigest.Scan([a,b,Path.Combine(root,"digest","missing"),a],since,until);
         var fable=digest.Models.FirstOrDefault(m=>m.Model==Fable);
@@ -349,8 +361,16 @@ internal static class GuideChecks
         var lines=Dialog.DigestLines(fable!).ToArray();
         check(lines[0]=="세션 1 · 서브에이전트 실행 0 · 턴 5 (메인 5, 직접 입력 5)" && lines[1]=="effort  xhigh 93.9% · high 6.1%" &&
             lines[2]=="메인 턴 100개당  질문으로 끝남 20 (1회) · 승인만 요청 20 (1회) · 일찍 멈춤 20 (1회) · 말 없는 긴 작업 20 (1회) · 과한 위임 20 (1회)" &&
-            lines[3]=="전체 턴 100개당  사용자 중단 20 (1회) · 거절 40 (2회) · 출력 한도 20 (1회)" && lines.Length==4 &&
+            lines[3]=="전체 턴 100개당  사용자 중단 20 (1회) · 거절 40 (2회) · 출력 한도 20 (1회)" && lines.Length==5 &&
             Dialog.DigestLines(opus).Last()=="관찰된 신호 없음","the seven-day summary shown in the guide window");
+        // The first two turns used no tool. The third did, and the guide was handed over in the fourth.
+        check(fable!.Reachable is {Sessions:1,MainTurns:3,Signals.Count:2} could && could.Signals["silentTurn"] is {Count:1,Sessions:1,Per100:33.3} &&
+            could.Signals["heavyDelegation"] is {Count:1,Per100:33.3} && haiku.Reachable==null && opus.Reachable==null,
+            "the turns a guide could reach are those that end after the session has used a tool, with their own counts");
+        check(fable.GuidedSince(since) is {Sessions:1,MainTurns:2,Signals.Count:1} given && given.Signals["heavyDelegation"] is {Count:1,Sessions:1,Per100:50} &&
+            fable.Guided is {Sessions:1,MainTurns:5,Signals.Count:5} && fable.GuidedSince(until)==null && haiku.Guided==null && opus.Guided==null &&
+            lines[4]=="가이드를 받은 세션 1 · 받은 뒤 메인 턴 5 · 그 100개당  질문으로 끝남 20 (1회) · 승인만 요청 20 (1회) · 일찍 멈춤 20 (1회) · 말 없는 긴 작업 20 (1회) · 과한 위임 20 (1회)",
+            "a turn counts as given the guide from the hook's own row before it, by when that was, and not for text that mentions the tag");
         var none=GuideDigest.Scan([a,b],until.AddMinutes(5),until.AddMinutes(6));
         using var stop=new CancellationTokenSource();
         stop.Cancel();
@@ -551,9 +571,16 @@ internal static class GuideChecks
         MARK-RESEARCH Run only a few searches.
         ~~~
         """.Replace("        ","");
-    static ModelDigest Seen(string model,int mainTurns=40,params (string Signal,int Count,int Sessions)[] signals)=>
-        new(model,5,0,mainTurns,mainTurns,mainTurns,mainTurns*3,new Dictionary<string,int> {["medium"]=mainTurns},
+    // What goes in a file for the section about keeping a person informed: its scope is said first, since subagents read the file too.
+    const string Updates=GuideSources.ForPeople+"\nMARK-UPDATES Say in a line what you are about to do.";
+    static string Plain(string? text)=>(text ?? "").ReplaceLineEndings("\n");
+    // Every turn here could be reached by a guide and was given it, whenever that is asked from, unless a check says otherwise with "with {Reachable=…,Given=…}".
+    static ModelDigest Seen(string model,int mainTurns=40,params (string Signal,int Count,int Sessions)[] signals)
+    {
+        var all=new ModelDigest(model,5,0,mainTurns,mainTurns,mainTurns,mainTurns*3,new Dictionary<string,int> {["medium"]=mainTurns},
             signals.ToDictionary(s=>s.Signal,s=>new GuideSignal(s.Count,s.Sessions,100d*s.Count/Math.Max(1,mainTurns))));
+        return all with {Reachable=all,Given=_=>all};
+    }
 
     static void Sources(Action<bool,string> check,string root)
     {
@@ -627,7 +654,7 @@ internal static class GuideChecks
             check(sources.Apply(Fable,list,Seen(Fable,40,("earlyStop",2,2),("silentTurn",9,1))).Outcome==FillOutcome.Unchanged && !File.Exists(file) &&
                 sources.Owner(Fable,sources.Load()[Fable])==GuideOwner.Nobody && sources.Load()[Fable].Effort=="high",
                 "a behavior seen too few times or in one session adds nothing, and no file is made");
-            var filled=sources.Apply(Fable,list,Seen(Fable,40,("earlyStop",3,2)));
+            var filled=sources.Apply(Fable,list,Seen(Fable,40,("earlyStop",3,2)),now:DateTimeOffset.UtcNow.AddDays(-1));
             var origin=sources.Load()[Fable];
             check(filled is {Outcome:FillOutcome.Written,Sections:1} && guides.Read(Fable)=="# Finishing\nKeep going until the work is done. MARK-FINISH" && File.ReadAllText(file).Contains("# Finishing\r\nKeep") &&
                 origin.Sections.SequenceEqual(["Finish the task"]) && !origin.Manual && origin.Checked!=null && sources.Owner(Fable,origin)==GuideOwner.RelayDeck,
@@ -637,7 +664,7 @@ internal static class GuideChecks
             check(sources.Apply(Fable,list,Seen(Fable)).Outcome==FillOutcome.Unchanged && File.GetLastWriteTimeUtc(file)==stamp &&
                 sources.Load()[Fable].Sections.Count==1,"a text stays after its behavior stops showing, and an unchanged file is not rewritten");
             check(sources.Apply(Fable,list,Seen(Fable,40,("silentTurn",4,3))) is {Outcome:FillOutcome.Written,Sections:2} &&
-                guides.Read(Fable)!.ReplaceLineEndings("\n")=="# Finishing\nKeep going until the work is done. MARK-FINISH\n\nMARK-UPDATES Say in a line what you are about to do.",
+                Plain(guides.Read(Fable))=="# Finishing\nKeep going until the work is done. MARK-FINISH\n\n"+Updates,
                 "a newly seen behavior adds its section in page order");
             check(sources.Apply(Fable,OfficialGuide.Parse(Fable,ListPage("Carry on to the end. MARK-REVISED")),Seen(Fable)).Outcome==FillOutcome.Written &&
                 guides.Read(Fable)!.Contains("MARK-REVISED") && !guides.Read(Fable)!.Contains("MARK-FINISH"),"a text the page changed is replaced in a file RelayDeck filled");
@@ -647,7 +674,7 @@ internal static class GuideChecks
                 sources.Apply(Fable,list,null,picked:["Keep people informed"]).Outcome==FillOutcome.Kept && guides.Read(Fable)!.Contains("MARK-MINE"),
                 "a file a person changed is left alone, by the automatic fill and by a choice of sections alike");
             check(sources.Apply(Fable,list,Seen(Fable,40,("earlyStop",9,9)),picked:["Keep people informed"],replace:true) is {Outcome:FillOutcome.Written,Sections:1} &&
-                guides.Read(Fable)=="MARK-UPDATES Say in a line what you are about to do." && sources.Load()[Fable].Manual &&
+                Plain(guides.Read(Fable))==Updates && sources.Load()[Fable].Manual &&
                 sources.Apply(Fable,list,Seen(Fable,40,("earlyStop",9,9))).Outcome==FillOutcome.Unchanged && !guides.Read(Fable)!.Contains("MARK-FINISH"),
                 "with the person's consent their sections replace the file, and what is seen later no longer adds to them");
             check(sources.Apply(Fable,list,null,picked:[]) is {Outcome:FillOutcome.Written,Sections:0} && guides.Read(Fable)==null &&
@@ -685,7 +712,8 @@ internal static class GuideChecks
             var gone=new ModelGuides(Path.Combine(root,"gone"));
             var remover=new GuideSources(gone);
             var often=Seen(Fable,40,("earlyStop",9,9),("silentTurn",9,9));
-            bool first=remover.Apply(Fable,list,often) is {Outcome:FillOutcome.Written,Sections:2};
+            remover.Apply(Fable,list,often,now:DateTimeOffset.UtcNow.AddDays(-1));
+            bool first=remover.Apply(Fable,list,often) is {Outcome:FillOutcome.Written,Sections:2,Added:1};
             File.Delete(gone.PathOf(Fable));
             var after=remover.Apply(Fable,list,often);
             check(first && after is {Outcome:FillOutcome.Removed,Sections:0} && !File.Exists(gone.PathOf(Fable)) &&
@@ -703,9 +731,9 @@ internal static class GuideChecks
             // The file was written but its record was not: the next run takes the file as its own again.
             var torn=new ModelGuides(Path.Combine(root,"torn"));
             var mender=new GuideSources(torn);
-            mender.Apply(Fable,list,Seen(Fable,40,("earlyStop",9,9)));
+            mender.Apply(Fable,list,Seen(Fable,40,("earlyStop",9,9)),now:DateTimeOffset.UtcNow.AddDays(-2));
             string record=Path.Combine(torn.Folder,"sources.json"),before=File.ReadAllText(record);
-            mender.Apply(Fable,list,Seen(Fable,40,("earlyStop",9,9),("silentTurn",9,9)));
+            mender.Apply(Fable,list,Seen(Fable,40,("earlyStop",9,9),("silentTurn",9,9)),now:DateTimeOffset.UtcNow.AddDays(-1));
             File.WriteAllText(record,before);
             var stale=mender.Load()[Fable];
             bool lost=mender.Owner(Fable,stale)==GuideOwner.Person && stale.Sections.Count==1;
@@ -729,8 +757,9 @@ internal static class GuideChecks
             var results=runner.Run(digest,CancellationToken.None).GetAwaiter().GetResult().ToDictionary(r=>r.Model,r=>r.Outcome);
             var state=runner.Load();
             check(results.Count==4 && results[Fable]==FillOutcome.Written && results[Opus]==FillOutcome.Written && results[Sonnet]==FillOutcome.Failed &&
-                results["claude-old-1-0"]==FillOutcome.NoPage && !results.ContainsKey(Haiku) && seen.Count==4 &&
-                run.Read(Fable)!.Contains("MARK-FINISH") && run.Read(Opus)=="MARK-PROGRESS Tell the user your plan." && run.Read(Sonnet)==null && run.Read(Haiku)==null &&
+                results["claude-old-1-0"]==FillOutcome.NoPage && !results.ContainsKey(Haiku) && seen.Count==5 &&
+                seen.Count(r=>r.RequestUri!.AbsoluteUri==OfficialGuide.ListAddress)==1 &&
+                run.Read(Fable)!.Contains("MARK-FINISH") && Plain(run.Read(Opus))==GuideSources.ForPeople+"\nMARK-PROGRESS Tell the user your plan." && run.Read(Sonnet)==null && run.Read(Haiku)==null &&
                 state[Sonnet].Problem=="unreachable" && state["claude-old-1-0"].Problem=="missing" && state[Opus].Effort=="medium" && state[Fable].Problem=="",
                 "one run fills every model that had sessions of its own; a model without a page or with a failed download is noted and the rest go on");
             check(Dialog.FillSummary(results.Select(r=>new FillResult(r.Key,r.Value,0)).ToArray(),new DateTimeOffset(2026,12,25,9,5,0,DateTimeOffset.Now.Offset))==
@@ -769,22 +798,482 @@ internal static class GuideChecks
         finally { OfficialGuide.Transport=original; }
     }
 
+    // The watch over what was filled: one section at a time, a look at what it did a week later, and a record of each change.
+    static void Watch(Action<bool,string> check,string root)
+    {
+        var list=OfficialGuide.Parse(Fable,ListPage());
+        var day0=new DateTimeOffset(2026,11,1,9,0,0,TimeSpan.Zero);
+        DateTimeOffset Day(double days)=>day0.AddDays(days);
+        const string Finish="Finish the task",Informed="Keep people informed";
+        (ModelGuides Guides,GuideSources Sources) Fresh(string name)
+        {
+            var guides=new ModelGuides(Path.Combine(root,"watch-"+name));
+            return (guides,new GuideSources(guides));
+        }
+
+        // One at a time, the most seen first.
+        var (one,single)=Fresh("one");
+        var both=Seen(Fable,40,("earlyStop",4,2),("silentTurn",8,3));
+        var first=single.Apply(Fable,list,both,now:Day(0));
+        var started=single.Load()[Fable];
+        check(first is {Outcome:FillOutcome.Written,Sections:1,Added:1,Dropped:0} && Plain(one.Read(Fable))==Updates &&
+            started.Watch is [{Title:Informed,Signal:"silentTurn",Checks.Count:0}] && started.Watch[0].Added==Day(0) && started.LastAdded==Day(0) &&
+            started.Watch[0].Rates["silentTurn"]==20 && started.Watch[0].Rates["earlyStop"]==10 && started.Watch[0].Rates["approvalOnly"]==0,
+            "of two behaviors seen, only the section for the one seen most is added, with what every counted behavior measured then");
+        check(single.Apply(Fable,list,both,now:Day(0.5)) is {Outcome:FillOutcome.Unchanged,Sections:1,Added:0} &&
+            single.Apply(Fable,list,both,now:Day(1)) is {Outcome:FillOutcome.Written,Sections:2,Added:1} && one.Read(Fable)!.StartsWith("# Finishing") &&
+            single.Load()[Fable].Watch.Select(w=>w.Title).SequenceEqual([Informed,Finish]) && single.Load()[Fable].LastAdded==Day(1),
+            "the next section waits for the next day's run, so that what each one does can be told apart");
+        var (few,sparse)=Fresh("few");
+        check(sparse.Apply(Fable,list,Seen(Fable,19,("earlyStop",9,9)),now:Day(0)) is {Outcome:FillOutcome.Unchanged,Added:0} && few.Read(Fable)==null &&
+            sparse.Apply(Fable,list,Seen(Fable,20,("earlyStop",9,9)),now:Day(0)) is {Outcome:FillOutcome.Written,Added:1},
+            "a model with fewer than twenty turns of its own in the period is not judged on them");
+
+        // A week later the behavior is looked at again.
+        var (went,better)=Fresh("better");
+        better.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        bool early=better.Apply(Fable,list,Seen(Fable,40,("earlyStop",1,1)),now:Day(6.9)).Dropped==0 && better.Load()[Fable].Watch[0].Checks.Count==0;
+        bool thin=better.Apply(Fable,list,Seen(Fable,29),now:Day(7)).Dropped==0 && better.Load()[Fable].Watch[0].Checks.Count==0;
+        var looked=better.Apply(Fable,list,Seen(Fable,100,("earlyStop",7,4)),now:Day(7));
+        var settled=better.Load()[Fable];
+        check(early && thin && looked is {Outcome:FillOutcome.Unchanged,Sections:1,Dropped:0} &&
+            settled.Watch[0].Checks is [{Rate:7,Turns:100,Better:true}] && settled.Watch[0].Checks[0].At==Day(7) && went.Read(Fable)!.Contains("MARK-FINISH"),
+            "seven days on, with thirty turns to go by, a behavior down to seven tenths of what it was keeps its section");
+        check(better.Apply(Fable,list,Seen(Fable,100,("earlyStop",30,9)),now:Day(30)) is {Outcome:FillOutcome.Unchanged,Dropped:0} &&
+            better.Load()[Fable].Watch[0].Checks.Count==1 && went.Read(Fable)!.Contains("MARK-FINISH"),
+            "a section that was seen to work is settled and is not looked at again");
+
+        // What a text does is read only from the sessions that were given the guide.
+        var (unseen,blind)=Fresh("unseen");
+        blind.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        var apart=Seen(Fable,100,("earlyStop",9,5));
+        bool never=blind.Apply(Fable,list,apart with {Given=null},now:Day(7)).Dropped==0 && blind.Load()[Fable].Watch[0].Checks.Count==0;
+        bool hardly=blind.Apply(Fable,list,apart with {Given=_=>Seen(Fable,29,("earlyStop",9,5))},now:Day(8)).Dropped==0 &&
+            blind.Load()[Fable].Watch[0].Checks.Count==0;
+        // Handed over before the text was in the file: those sessions were reading something else.
+        bool earlier=blind.Apply(Fable,list,apart with {Given=from=>from<Day(0) ? Seen(Fable,50,("earlyStop",9,5)) : null},now:Day(8.5)).Dropped==0 &&
+            blind.Load()[Fable].Watch[0] is {Checks.Count:0} unjudged && unjudged.Since==Day(0);
+        var judged=blind.Apply(Fable,list,apart with {Given=from=>from<=Day(0) ? Seen(Fable,50,("earlyStop",2,2)) : null},now:Day(9));
+        check(never && hardly && earlier && judged.Dropped==0 && blind.Load()[Fable].Watch[0].Checks is [{Rate:4,Turns:50,Better:true}] && unseen.Read(Fable)!.Contains("MARK-FINISH"),
+            "a section is not judged while no turn, or too few, were handed the guide since its text was put in the file, and then only on those turns");
+
+        // A section is added on what is seen among the turns a guide could reach, and measured against that.
+        var (reach,reached)=Fresh("reach");
+        var chats=Seen(Fable,100,("silentTurn",10,5));   // every turn: half of them in sessions that never used a tool
+        var tools=Seen(Fable,50,("silentTurn",10,5));    // the turns a guide could reach
+        bool unreachable=reached.Apply(Fable,list,chats with {Reachable=null},now:Day(0)) is {Added:0} &&
+            reached.Apply(Fable,list,chats with {Reachable=Seen(Fable,19,("silentTurn",10,5))},now:Day(0)) is {Added:0} && reach.Read(Fable)==null;
+        var begun=reached.Apply(Fable,list,chats with {Reachable=tools},now:Day(0));
+        var basis=reached.Load()[Fable];
+        var held=reached.Apply(Fable,list,chats with {Reachable=tools,Given=_=>Seen(Fable,100,("silentTurn",13,5))},now:Day(7));
+        check(unreachable && begun is {Added:1} && basis.Watch[0].Rates["silentTurn"]==20 && basis.History[0] is {Kind:"added",Count:10,Sessions:5,Rate:20} &&
+            held.Dropped==0 && reached.Load()[Fable].Watch[0].Checks is [{Rate:13,Better:true}],
+            "a behavior seen only where no tool is used adds nothing, and a section is measured against the turns a guide could reach: 20 in 100 here, not the 10 of every turn");
+
+        var (flat,same)=Fresh("same");
+        same.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        var once=same.Apply(Fable,list,Seen(Fable,100,("earlyStop",8,5)),now:Day(7));
+        bool waits=once is {Outcome:FillOutcome.Unchanged,Dropped:0} && same.Load()[Fable].Watch[0].Checks is [{Better:false,Rate:8}] &&
+            same.Apply(Fable,list,Seen(Fable,100,("earlyStop",8,5)),now:Day(13)).Dropped==0 && same.Load()[Fable].Watch[0].Checks.Count==1;
+        var twice=same.Apply(Fable,list,Seen(Fable,100,("earlyStop",9,5)),now:Day(14));
+        var after=same.Load()[Fable];
+        check(waits && twice is {Outcome:FillOutcome.Written,Sections:0,Dropped:1,Added:0} && flat.Read(Fable)==null && after.Sections.Count==0 &&
+            after.Watch.Count==0 && after.Dropped is [{Title:Finish}] && after.Dropped[0].At==Day(14) && !after.Manual,
+            "a behavior that did not go down by three tenths is looked at once more a week later, and then the section is taken out");
+        check(same.Apply(Fable,list,Seen(Fable,100,("earlyStop",30,9)),now:Day(20)) is {Outcome:FillOutcome.Unchanged,Added:0} && flat.Read(Fable)==null &&
+            !GuideSources.Choose(list,after,Seen(Fable,100,("earlyStop",30,9))).Contains(Finish) &&
+            Dialog.GuideState(flat,Fable,after)=="비어 있음 · 넣지 않음 · 넣을 공식 문구 없음 · 효과가 없어 뺀 문구 1개" &&
+            Dialog.WatchLine(after,list.Sections[0])=="효과가 확인되지 않아 "+Day(14).LocalDateTime.ToString("M'/'d")+"에 뺐습니다. 자동으로는 다시 넣지 않으며, 직접 고르면 넣습니다." &&
+            Dialog.WatchLine(after,list.Sections[1])=="",
+            "a section taken out for doing nothing is not added again by itself, and the windows say so");
+        var revised=OfficialGuide.Parse(Fable,ListPage("Carry on to the end. MARK-REVISED"));
+        check(same.Apply(Fable,revised,Seen(Fable,100,("earlyStop",30,9)),now:Day(21)) is {Outcome:FillOutcome.Written,Added:1} && flat.Read(Fable)!.Contains("MARK-REVISED") &&
+            same.Load()[Fable] is {Dropped.Count:0,Watch.Count:1},"when the page offers a new text for that behavior, it is tried again");
+
+        // A section that was seen to work is not on trial again when the page rewords it.
+        var reworded=better.Apply(Fable,revised,Seen(Fable,100,("earlyStop",30,9)),now:Day(40));
+        var stillSettled=better.Load()[Fable];
+        check(reworded is {Outcome:FillOutcome.Written,Sections:1,Dropped:0} && went.Read(Fable)!.Contains("MARK-REVISED") &&
+            stillSettled.Watch is [{Checks.Count:1}] && stillSettled.Watch[0].Text==GuideSources.TextOf(revised.Sections[0]) &&
+            stillSettled.History.All(c=>c.Kind!="renewed") && better.Apply(Fable,revised,Seen(Fable,100,("earlyStop",30,9)),now:Day(60)).Dropped==0 &&
+            better.Load()[Fable].Watch[0].Checks.Count==1,"a settled section follows the page's wording without being judged again");
+
+        // A heading the page renamed keeps its section, picked or on trial.
+        var relabeled=new OfficialGuide(Fable,list.Title,list.Effort,[new GuideSection("See it through",list.Sections[0].Situation,list.Sections[0].Texts),list.Sections[1]]);
+        var (moved,mover)=Fresh("moved");
+        mover.Apply(Fable,list,null,picked:[Finish,Informed],now:Day(0));
+        var shown2=mover.Load()[Fable];
+        GuideSources.Carry(relabeled,shown2);
+        bool listed=GuideSources.Choose(relabeled,shown2,null).SequenceEqual(["See it through",Informed]) && mover.Load()[Fable].Sections.Contains(Finish);
+        var (pickMoved,repicker)=Fresh("moved-picked");
+        repicker.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        bool pickedOn=repicker.Apply(Fable,relabeled,null,picked:["See it through"],now:Day(1)) is {Outcome:FillOutcome.Unchanged,Sections:1} &&
+            repicker.Load()[Fable] is {Manual:true,Watch:[{Title:"See it through"}]} carriedOn && carriedOn.Watch[0].Added==Day(0) && pickMoved.Read(Fable)!.Contains("MARK-FINISH");
+        // Two sections under one heading are no reason to stop.
+        var twins=new OfficialGuide(Fable,list.Title,list.Effort,[list.Sections[0],list.Sections[0],list.Sections[1]]);
+        var (doubled,doubler)=Fresh("doubled");
+        bool twin=doubler.Apply(Fable,twins,Seen(Fable,40,("earlyStop",4,2)),now:Day(0)) is {Outcome:FillOutcome.Written,Added:1} && doubled.Read(Fable)!.Contains("MARK-FINISH");
+        var carried2=mover.Apply(Fable,relabeled,Seen(Fable,40),now:Day(1));
+        var (trialMoved,trier)=Fresh("moved-trial");
+        trier.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        var renamedRun=trier.Apply(Fable,relabeled,Seen(Fable,40,("earlyStop",4,2)),now:Day(3));
+        var onTrial=trier.Load()[Fable];
+        trier.Apply(Fable,relabeled,Seen(Fable,100,("earlyStop",9,5)),now:Day(7));
+        check(listed && pickedOn && twin && carried2 is {Outcome:FillOutcome.Unchanged,Sections:2} && mover.Load()[Fable] is {Manual:true} kept2 && kept2.Sections.SequenceEqual(["See it through",Informed]) &&
+            kept2.History.All(c=>c.Kind!="withdrawn") && moved.Read(Fable)!.Contains("MARK-FINISH") &&
+            renamedRun is {Outcome:FillOutcome.Unchanged,Sections:1,Added:0} && onTrial.Sections.SequenceEqual(["See it through"]) &&
+            onTrial.Watch is [{Title:"See it through",Checks.Count:0}] && onTrial.Watch[0].Added==Day(0) && onTrial.Watch[0].Next==Day(7) &&
+            trier.Load()[Fable].Watch is [{Title:"See it through",Checks:[{Better:false}]}] && trialMoved.Read(Fable)!.Contains("MARK-FINISH"),
+            "when the page gives a text another heading, a picked section stays, in the picker too, and a section on trial goes on with its dates");
+
+        // Doing nothing while another counted behavior rises ends the trial at the first look.
+        var (rose,worse)=Fresh("worse");
+        worse.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        var ended=worse.Apply(Fable,list,Seen(Fable,100,("earlyStop",9,5),("silentTurn",3,2)),now:Day(7));
+        var noted=worse.Load()[Fable];
+        check(ended is {Outcome:FillOutcome.Written,Dropped:1,Sections:1,Added:1} && noted.Dropped is [{Title:Finish}] && noted.Sections.SequenceEqual([Informed]) &&
+            !rose.Read(Fable)!.Contains("MARK-FINISH") && noted.History.Select(c=>c.Kind).SequenceEqual(["added","removed","added"]) &&
+            noted.History[1] is {Section:Finish,Signal:"earlyStop",Before:10,Rate:9,Note:"silentTurn"},
+            "a section that did nothing while another counted behavior rose is taken out at the first look, and the other behavior's section is added");
+        var (calm,quiet)=Fresh("quiet");
+        quiet.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2),("silentTurn",3,2)),now:Day(0));
+        check(quiet.Load()[Fable].Watch[0].Title==Finish && quiet.Apply(Fable,list,Seen(Fable,100,("earlyStop",9,5),("silentTurn",8,2)),now:Day(7)).Dropped==0 &&
+            calm.Read(Fable)!.Contains("MARK-FINISH"),"another behavior that was already there and rose by less than three tenths does not count against the section");
+
+        // A person's own choice is never judged, and the page can take a section away.
+        var (hand,manual)=Fresh("manual");
+        manual.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),picked:[Finish,Informed],now:Day(0));
+        check(manual.Apply(Fable,list,Seen(Fable,100,("earlyStop",30,9),("silentTurn",30,9)),now:Day(30)) is {Outcome:FillOutcome.Unchanged,Sections:2,Dropped:0} &&
+            manual.Load()[Fable] is {Manual:true,Watch.Count:0,Dropped.Count:0},"sections a person picked are not looked at and not taken out");
+        var (ownHand,owner)=Fresh("owned");
+        owner.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        owner.Apply(Fable,list,null,picked:[Finish],now:Day(1));
+        bool taken=owner.Load()[Fable] is {Manual:true,Watch:[{Title:Finish}]};
+        check(taken && owner.Apply(Fable,list,Seen(Fable,100,("earlyStop",30,9),("silentTurn",30,9)),now:Day(30)) is {Outcome:FillOutcome.Unchanged,Sections:1,Dropped:0,Added:0} &&
+            owner.Load()[Fable] is {Manual:true,Dropped.Count:0,Watch:[{Checks.Count:0}]} && ownHand.Read(Fable)!.Contains("MARK-FINISH") &&
+            Dialog.WatchLine(owner.Load()[Fable],list.Sections[0]).EndsWith(" · 직접 고른 상태라 효과를 확인하지 않습니다."),
+            "a section that was added by itself and then picked by a person is theirs: it is not looked at, however the numbers go");
+        var (mixed,chooser)=Fresh("mixed");
+        chooser.Apply(Fable,list,Seen(Fable,40,("silentTurn",4,2)),now:Day(0));
+        chooser.Apply(Fable,list,null,picked:[Finish,Informed],now:Day(1));
+        bool kept=chooser.Load()[Fable] is {Manual:true,Sections.Count:2,Watch:[{Title:Informed}]};
+        var back=chooser.Apply(Fable,list,Seen(Fable,40),automatic:true,now:Day(2));
+        check(kept && back is {Outcome:FillOutcome.Written,Sections:1} && Plain(mixed.Read(Fable))==Updates &&
+            chooser.Load()[Fable] is {Manual:false,Watch:[{Title:Informed}]} && chooser.Load()[Fable].Watch[0].Added==Day(0),
+            "going back to automatic keeps the section that was added that way and lets go of the one a person picked");
+        var shorter=new OfficialGuide(Fable,list.Title,list.Effort,[list.Sections[0]]);
+        chooser.Apply(Fable,list,null,picked:[Finish,Informed],now:Day(3));
+        check(chooser.Apply(Fable,shorter,Seen(Fable,40),now:Day(4)) is {Outcome:FillOutcome.Written,Sections:1} && mixed.Read(Fable)!.Contains("MARK-FINISH") &&
+            !mixed.Read(Fable)!.Contains("MARK-UPDATES") && chooser.Load()[Fable].History[^1] is {Kind:"withdrawn",Section:Informed} &&
+            chooser.Load()[Fable].Watch.Count==0,"a section the page no longer offers leaves the file, and the record says why");
+        var (dropped,again)=Fresh("again");
+        again.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        again.Apply(Fable,list,Seen(Fable,100,("earlyStop",9,5)),now:Day(7));
+        again.Apply(Fable,list,Seen(Fable,100,("earlyStop",9,5)),now:Day(14));
+        check(again.Load()[Fable].Dropped.Count==1 && again.Apply(Fable,list,null,picked:[Finish],now:Day(15)) is {Outcome:FillOutcome.Written,Sections:1} &&
+            again.Load()[Fable] is {Manual:true,Dropped.Count:0} && dropped.Read(Fable)!.Contains("MARK-FINISH"),
+            "a person can put back a section that was taken out, and it is then theirs");
+
+        // The record of changes, as the window shows it.
+        var log=worse.Load();
+        var lines=Dialog.ChangeLines(log);
+        string At(double days)=>Day(days).LocalDateTime.ToString("M'/'d HH:mm")+" · "+Fable+" · ";
+        check(lines.Count==3 && lines.Count(l=>l==At(7)+"넣음 · Keep people informed · 말 없는 긴 작업 3회(세션 2개), 메인 턴 100개당 3")==1 &&
+            lines.Contains(At(7)+"뺌 · Finish the task · 일찍 멈춤 메인 턴 100개당 10 → 9 · 줄지 않았고 말 없는 긴 작업이(가) 늘어남") &&
+            lines[^1]==At(0)+"넣음 · Finish the task · 일찍 멈춤 4회(세션 2개), 메인 턴 100개당 10",
+            "the record lists what was put in and taken out with its numbers, newest first");
+        var told=Dialog.ChangeLines(same.Load());
+        check(told.Contains(At(7)+"효과 확인 · Finish the task · 일찍 멈춤 메인 턴 100개당 10 → 8 · 줄지 않아 한 번 더 확인") &&
+            told.Contains(At(14)+"뺌 · Finish the task · 일찍 멈춤 메인 턴 100개당 10 → 9 · 두 번 확인해도 줄지 않음") &&
+            Dialog.ChangeLines(better.Load()).Contains(At(7)+"효과 확인 · Finish the task · 일찍 멈춤 메인 턴 100개당 10 → 7 · 줄어서 유지") &&
+            Dialog.ChangeLines(chooser.Load()).Contains(At(1)+"직접 고름 · 문구 2개") && Dialog.ChangeLines(chooser.Load()).Contains(At(2)+"자동 선택으로 되돌림 · 문구 1개") &&
+            Dialog.ChangeLines(chooser.Load()).Contains(At(4)+"뺌 · Keep people informed · 공식 페이지에서 없어진 문구") &&
+            Dialog.ChangeLines(same.Load()).Contains(At(21)+"넣음 · Finish the task · 일찍 멈춤 30회(세션 9개), 메인 턴 100개당 30"),
+            "each kind of change reads as one line: a look that kept or doubted a section, a removal, a person's choice");
+        string watching=Dialog.WatchLine(started,list.Sections[1]);
+        string doubted=Dialog.WatchLine(Fresh("doubt") is var (_,doubter) && doubter.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0)).Added==1 &&
+            doubter.Apply(Fable,list,Seen(Fable,100,("earlyStop",8,5)),now:Day(7)).Dropped==0 ? doubter.Load()[Fable] : new(),list.Sections[0]);
+        check(watching=="자동으로 넣음 "+Day(0).LocalDateTime.ToString("M'/'d")+" · 그때 말 없는 긴 작업 메인 턴 100개당 20 · "+Day(7).LocalDateTime.ToString("M'/'d")+
+                " 이후, 가이드를 받은 뒤의 메인 턴이 30개 이상이면 효과를 확인합니다." &&
+            doubted.EndsWith(" · "+Day(7).LocalDateTime.ToString("M'/'d")+" 확인 8 · 줄지 않아 "+Day(14).LocalDateTime.ToString("M'/'d")+" 이후 한 번 더 확인합니다.") &&
+            Dialog.WatchLine(settled,list.Sections[0]).EndsWith(" 확인 7 · 줄어서 유지합니다.") &&
+            Dialog.WatchLine(same.Load()[Fable],revised.Sections[0]).Contains("자동으로 넣음") && Dialog.WatchLine(started,list.Sections[0])=="",
+            "the picker says how each section that was added by itself has done");
+        var (cleared,eraser)=Fresh("cleared");
+        eraser.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        eraser.Apply(Fable,revised,Seen(Fable,40),now:Day(1));
+        File.Delete(cleared.PathOf(Fable));
+        eraser.Apply(Fable,revised,Seen(Fable,40,("earlyStop",4,2)),now:Day(2));
+        check(Dialog.ChangeLines(eraser.Load()).SequenceEqual([At(2)+"파일을 지워 다시 채우지 않음",At(1)+"고침 · 파일에 넣는 문구가 바뀜",
+            At(1)+"효과 확인을 다시 시작 · Finish the task · 공식 문구가 바뀜",
+            At(0)+"넣음 · Finish the task · 일찍 멈춤 4회(세션 2개), 메인 턴 100개당 10"]) && eraser.Load()[Fable].Watch.Count==0,
+            "a text the page changed and a file a person deleted are in the record too");
+        var (longer,scribe)=Fresh("long");
+        for(int n=0;n<70;n++)scribe.Apply(Fable,list,null,picked:n%2==0 ? [Finish] : [Informed],now:Day(n));
+        check(scribe.Load()[Fable].History.Count==60 && scribe.Load()[Fable].History[0].At==Day(10) && longer.Read(Fable)!.Contains("MARK-UPDATES"),
+            "the record keeps the last sixty changes of a model");
+        check(Dialog.FillSummary([first,twice,ended],new DateTimeOffset(2026,12,25,9,5,0,DateTimeOffset.Now.Offset))==
+            "12/25 09:05 확인 · 모델 3개 · 파일을 채우거나 고침 3 · 넣은 문구 2 · 효과가 없어 뺀 문구 2","a run's summary counts the sections put in and taken out");
+
+        // While the file holds a person's own words, and on the click that goes back to the automatic choice, nothing is judged.
+        var bad=Seen(Fable,100,("earlyStop",30,9));
+        var (edited,editor)=Fresh("edited");
+        editor.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        Write(edited,Fable,"My own words. MARK-MINE");
+        var stayed=editor.Apply(Fable,list,bad,now:Day(2));
+        var waiting=editor.Load()[Fable].Watch[0];
+        bool mine=edited.Read(Fable)=="My own words. MARK-MINE";
+        var replaced=editor.Apply(Fable,list,bad,automatic:true,replace:true,now:Day(30));
+        var restarted=editor.Load()[Fable];
+        var looking=editor.Apply(Fable,list,bad,now:Day(37));
+        var (clicked,clicker)=Fresh("clicked");
+        clicker.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        var click=clicker.Apply(Fable,list,bad,automatic:true,now:Day(10));
+        check(stayed is {Outcome:FillOutcome.Kept,Dropped:0} && waiting.Checks.Count==0 && waiting.Next==Day(9) && waiting.Since==Day(2) && mine &&
+            replaced is {Outcome:FillOutcome.Written,Sections:1,Dropped:0} && edited.Read(Fable)!.Contains("MARK-FINISH") && restarted.Dropped.Count==0 &&
+            restarted.Watch is [{Checks.Count:0}] && restarted.Watch[0].Next==Day(37) && restarted.Watch[0].Since==Day(30) && restarted.Watch[0].Added==Day(0) &&
+            looking.Dropped==0 && editor.Load()[Fable].Watch[0].Checks is [{Better:false}] &&
+            click is {Outcome:FillOutcome.Unchanged,Sections:1,Dropped:0} && clicker.Load()[Fable].Watch is [{Checks.Count:0}] && clicker.Load()[Fable].Watch[0].Next==Day(17) &&
+            clicker.Load()[Fable].Watch[0].Since==Day(0) && clicked.Read(Fable)!.Contains("MARK-FINISH") &&
+            Dialog.WatchLine(restarted,list.Sections[0],theirs:true).EndsWith(" · 직접 고친 파일이라 효과 확인을 멈췄습니다. 공식 문구로 되돌리면 그때부터 다시 셉니다."),
+            "a section waits while the file is a person's own, and is not judged on the click that replaces it or goes back to automatic: its week starts then");
+
+        // A text the page changed while a person had picked the section starts clean when they go back to automatic.
+        var (repicked,picker2)=Fresh("picked-renewed");
+        picker2.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        picker2.Apply(Fable,list,bad,now:Day(7));
+        picker2.Apply(Fable,list,null,picked:[Finish],now:Day(8));
+        bool failedOnce=picker2.Load()[Fable] is {Manual:true,Watch:[{Checks:[{Better:false}]}]};
+        picker2.Apply(Fable,revised,bad,now:Day(9));
+        var returned=picker2.Apply(Fable,revised,bad,automatic:true,now:Day(10));
+        var clean=picker2.Load()[Fable];
+        check(failedOnce && returned is {Outcome:FillOutcome.Unchanged,Sections:1,Dropped:0} && clean is {Manual:false,Watch:[{Checks.Count:0}]} &&
+            clean.Watch[0].Since==Day(9) && clean.Watch[0].Next==Day(17) && clean.History.All(c=>c.Kind!="renewed") && repicked.Read(Fable)!.Contains("MARK-REVISED"),
+            "an earlier text's failed look does not count against a text the page changed while the section was a person's pick");
+
+        // A text the page changed during its trial is another text: the trial starts over, and what is taken out is the text that was tried.
+        var (anew,renewer)=Fresh("renewed");
+        renewer.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        renewer.Apply(Fable,list,bad,now:Day(7));
+        var turned=renewer.Apply(Fable,revised,bad,now:Day(14));
+        var trial=renewer.Load()[Fable];
+        bool again2=turned is {Outcome:FillOutcome.Written,Dropped:0,Sections:1} && anew.Read(Fable)!.Contains("MARK-REVISED") && trial.Dropped.Count==0 &&
+            trial.Watch is [{Checks.Count:0}] && trial.Watch[0].Next==Day(21) && trial.Watch[0].Since==Day(14) && trial.Watch[0].Added==Day(0) && trial.Watch[0].Rates["earlyStop"]==10 &&
+            Dialog.ChangeLines(renewer.Load()).Contains(At(14)+"효과 확인을 다시 시작 · Finish the task · 공식 문구가 바뀜");
+        renewer.Apply(Fable,revised,bad,now:Day(21));
+        var ended2=renewer.Apply(Fable,revised,bad,now:Day(28));
+        var out2=renewer.Load()[Fable];
+        var renamed=new OfficialGuide(Fable,revised.Title,revised.Effort,[new GuideSection("See it through",revised.Sections[0].Situation,revised.Sections[0].Texts),revised.Sections[1]]);
+        check(again2 && ended2 is {Dropped:1,Sections:0} && GuideSources.Gone(out2,revised.Sections[0]) && !GuideSources.Gone(out2,list.Sections[0]) &&
+            GuideSources.Gone(out2,renamed.Sections[0]) && renewer.Apply(Fable,renamed,bad,now:Day(30)) is {Added:0,Sections:0} &&
+            Dialog.WatchLine(out2,renamed.Sections[0]).StartsWith("효과가 확인되지 않아 "),
+            "a text changed during its trial starts over against the first numbers, and a text that was taken out stays out under another heading");
+
+        // A text that does not fit in the file is not put on trial.
+        string filler=new string('x',3000);
+        var large=new OfficialGuide(Fable,list.Title,list.Effort,[new GuideSection(Finish,list.Sections[0].Situation,[filler+"1",filler+"2",filler+"3"]),list.Sections[1]]);
+        var (roomy,packer)=Fresh("large");
+        check(packer.Apply(Fable,large,Seen(Fable,40,("earlyStop",9,4),("silentTurn",4,2)),now:Day(0)) is {Outcome:FillOutcome.Written,Sections:1,Added:1} &&
+            packer.Load()[Fable] is {Watch:[{Title:Informed}],History:[{Kind:"added",Section:Informed}]} &&
+            Plain(roomy.Read(Fable))==Updates,
+            "a section whose text would not fit in the file is passed over for the next one seen");
+
+        // A clock that was ahead once does not hold anything back.
+        var (ahead,future)=Fresh("ahead");
+        future.Apply(Fable,list,both,now:Day(400));
+        var real=future.Apply(Fable,list,both,now:Day(1));
+        bool caught=real is {Added:1,Sections:2} && future.Load()[Fable].Watch.All(w=>w.Next==Day(8) && w.Since==Day(1) && w.Checks.Count==0);
+        future.Apply(Fable,list,both,now:Day(8));
+        check(caught && future.Load()[Fable].Watch.All(w=>w.Checks.Count==1) && ahead.Read(Fable)!.Contains("MARK-FINISH"),
+            "a run made while the clock was a year ahead does not put off the next section or the next look");
+
+        // A record that can't be read is left as it is, with everything it describes.
+        var (lost,broken)=Fresh("broken");
+        broken.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        string ledger=Path.Combine(lost.Folder,"sources.json"),good=File.ReadAllText(ledger),body=File.ReadAllText(lost.PathOf(Fable));
+        File.WriteAllText(ledger,good[..^3]);
+        var seenMore=Seen(Fable,40,("earlyStop",4,2),("silentTurn",9,4));
+        var refused=broken.Apply(Fable,list,seenMore,now:Day(2));
+        var unpicked=broken.Apply(Fable,list,null,picked:[Informed],now:Day(2));
+        bool fetched=false;
+        var before=OfficialGuide.Transport;
+        FillResult skipped;
+        try
+        {
+            OfficialGuide.Transport=()=>new Fake(request=>{fetched=true;return new(HttpStatusCode.NotFound) {RequestMessage=request};});
+            skipped=broken.Run(new(Day(-5),Day(2),1,1,[seenMore],new Dictionary<string,IReadOnlyDictionary<string,int>>()),CancellationToken.None,Day(2)).GetAwaiter().GetResult().Single();
+        }
+        finally { OfficialGuide.Transport=before; }
+        bool untouched=File.ReadAllText(ledger)==good[..^3] && File.ReadAllText(lost.PathOf(Fable))==body && broken.Read()==null && broken.Load().Count==0 && !fetched;
+        File.WriteAllText(ledger,"");
+        bool blank=broken.Read() is {Count:0};
+        File.WriteAllText(ledger,good);
+        check(refused is {Outcome:FillOutcome.NoRecord,Sections:0} && unpicked.Outcome==FillOutcome.NoRecord && skipped.Outcome==FillOutcome.NoRecord && untouched && blank &&
+            broken.Apply(Fable,list,seenMore,now:Day(2)) is {Outcome:FillOutcome.Written,Added:1,Sections:2} &&
+            Dialog.FillSummary([refused],new DateTimeOffset(2026,12,25,9,5,0,DateTimeOffset.Now.Offset))=="12/25 09:05 확인 · 모델 1개 · 채우기 기록을 읽지 못해 건너뜀 1",
+            "a record that can't be read stops the fill without a request to the site, and neither it nor a guide file is written over; an empty one is no record");
+
+        // The record names a text before the file is written, so a failure between the two mends itself.
+        var (stuck,writer)=Fresh("pending");
+        writer.Apply(Fable,list,Seen(Fable,40,("earlyStop",4,2)),now:Day(0));
+        var guard=new FileInfo(stuck.PathOf(Fable)) {IsReadOnly=true};
+        bool failed=false;
+        try { writer.Apply(Fable,list,seenMore,now:Day(1)); }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException) { failed=true; }
+        // Nothing but the name of the text that was not written has changed: no section on trial that no session read.
+        var half=writer.Load()[Fable];
+        bool known=half is {Sections.Count:1,Watch.Count:1,History.Count:1} && half.Pending!="" && half.Pending!=half.Written && half.LastAdded==Day(0) &&
+            writer.Owner(Fable,half)==GuideOwner.RelayDeck && !stuck.Read(Fable)!.Contains("MARK-UPDATES");
+        guard.IsReadOnly=false;
+        bool mended=writer.Apply(Fable,list,seenMore,now:Day(1.1)) is {Outcome:FillOutcome.Written,Sections:2,Added:1} && stuck.Read(Fable)!.Contains("MARK-UPDATES") &&
+            writer.Load()[Fable] is {Pending:"",Watch.Count:2} && writer.Load()[Fable].Watch[1].Added==Day(1.1);
+        var late=writer.Load();
+        string put=late[Fable].Written;
+        late[Fable].Pending=put;
+        late[Fable].Written="0000";
+        File.WriteAllText(Path.Combine(stuck.Folder,"sources.json"),JsonSerializer.Serialize(late));
+        // The write after that fails too: the file is still known by what it holds.
+        guard.IsReadOnly=true;
+        bool twiceFailed=false;
+        try { writer.Apply(Fable,revised,Seen(Fable,40),now:Day(1.5)); }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException) { twiceFailed=true; }
+        guard.IsReadOnly=false;
+        bool stillOurs=twiceFailed && writer.Load()[Fable].Written==put && writer.Load()[Fable].Pending!="" && writer.Owner(Fable,writer.Load()[Fable])==GuideOwner.RelayDeck;
+        check(failed && known && mended && stillOurs && writer.Owner(Fable,writer.Load()[Fable])==GuideOwner.RelayDeck &&
+            writer.Apply(Fable,list,Seen(Fable,40),now:Day(2)) is {Outcome:FillOutcome.Unchanged,Sections:2} && writer.Load()[Fable] is {Pending:""} && writer.Load()[Fable].Written==put,
+            "a file that could not be written leaves the record as it was for the next run to start over, and one written without its record following is still RelayDeck's own");
+
+        // A record written before these were kept, or damaged by hand, still loads.
+        var (old,reader)=Fresh("old");
+        Directory.CreateDirectory(old.Folder);
+        Write(old,Fable,"# Finishing\nKeep going until the work is done. MARK-FINISH");
+        string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("# Finishing\nKeep going until the work is done. MARK-FINISH")));
+        File.WriteAllText(Path.Combine(old.Folder,"sources.json"),
+            "{\""+Fable+"\":{\"Checked\":\"2026-12-25T00:00:00+00:00\",\"Written\":\""+hash+"\",\"Sections\":[\"Finish the task\"],\"Manual\":false,\"Effort\":\"high\",\"Problem\":\"\"},"+
+            "\""+Opus+"\":{\"Sections\":null,\"Watch\":[null,{\"Title\":\"x\",\"Signal\":\"earlyStop\",\"Rates\":null}],\"Dropped\":null,\"History\":[null],\"Written\":null,\"Problem\":null}}");
+        var read=reader.Load();
+        bool loaded=read[Fable] is {Watch.Count:0,Dropped.Count:0,History.Count:0,Sections.Count:1} && reader.Owner(Fable,read[Fable])==GuideOwner.RelayDeck &&
+            read[Opus] is {Sections.Count:0,Watch.Count:0,Dropped.Count:0,History.Count:0,Written:"",Problem:""} &&
+            Dialog.WatchLine(read[Fable],list.Sections[0]).StartsWith("넣을 때의 수치가 없어 효과를 확인하지 않습니다.") && Dialog.WatchLine(read[Fable],list.Sections[1])=="" &&
+            reader.Apply(Fable,list,Seen(Fable,100,("earlyStop",30,9)),now:Day(40)) is {Outcome:FillOutcome.Unchanged,Sections:1,Dropped:0} &&
+            reader.Apply(Fable,list,Seen(Fable,100,("silentTurn",30,9)),now:Day(41)) is {Outcome:FillOutcome.Written,Sections:2,Added:1};
+        // Going back to the automatic choice puts what is seen now on trial, with the numbers of that day.
+        var afresh=reader.Apply(Fable,list,Seen(Fable,100,("earlyStop",30,9)),automatic:true,now:Day(42));
+        check(loaded && afresh is {Outcome:FillOutcome.Unchanged,Sections:2,Added:1} && reader.Load()[Fable].Watch.SingleOrDefault(w=>w.Title==Finish) is {} trialed &&
+            trialed.Added==Day(42) && trialed.Rates["earlyStop"]==30 && Dialog.WatchLine(reader.Load()[Fable],list.Sections[0]).StartsWith("자동으로 넣음 "),
+            "a record from the release before, or one with gaps, loads: a section it already had stays and is not judged, new ones are watched, and the automatic choice starts it afresh");
+
+        // What the Agent tool's short names ran as.
+        var (named,_)=Fresh("names");
+        Directory.CreateDirectory(named.Folder);
+        IReadOnlyDictionary<string,IReadOnlyDictionary<string,int>> Ran(params (string Alias,string Model,int Runs)[] seen)=>
+            seen.GroupBy(x=>x.Alias).ToDictionary(g=>g.Key,g=>(IReadOnlyDictionary<string,int>)g.ToDictionary(x=>x.Model,x=>x.Runs));
+        bool little=!named.Learn(Ran(("opus","claude-opus-5-7",2))) && named.Resolve("opus")==Opus;
+        bool split=!named.Learn(Ran(("opus","claude-opus-5-7",3),("opus",Opus,2))) && named.Resolve("opus")==Opus;
+        bool other=!named.Learn(Ran(("inherit","claude-opus-5-7",9),("opus","not a model",9))) && named.Resolve("inherit")==null;
+        bool learned=named.Learn(Ran(("opus","claude-opus-5-7",4),("opus",Opus,2),("haiku",Haiku,5))) && named.Resolve("opus")=="claude-opus-5-7" &&
+            named.Resolve("haiku")==Haiku && File.ReadAllText(Path.Combine(named.Folder,"aliases.seen.json")).Contains("\"opus\": \"claude-opus-5-7\"") &&
+            !File.Exists(Path.Combine(named.Folder,"aliases.json"));
+        check(little && split && other && learned && !named.Learn(Ran(("opus","claude-opus-5-7",4))) && named.Resolve("opus")=="claude-opus-5-7" &&
+            !named.Learn(Ran(("sonnet",Sonnet,1))) && named.Resolve("opus")=="claude-opus-5-7",
+            "a short model name is taken to mean the model most subagents ran on, once that was three runs and two in three of them");
+        File.WriteAllText(Path.Combine(named.Folder,"aliases.json"),"{\"opus\":\"claude-opus-5-5\"}");
+        bool theirs=named.Resolve("opus")=="claude-opus-5-5";
+        File.Delete(Path.Combine(named.Folder,"aliases.json"));
+        File.WriteAllText(Path.Combine(named.Folder,"aliases.seen.json"),"{\"opus\":\"claude-opus-5-7\",\"fast\":\"claude-haiku-5-5\",\"haiku\":\"../x\"}");
+        check(theirs && named.Resolve("opus")=="claude-opus-5-7" && named.Resolve("fast")==null && named.Resolve("haiku")==Haiku &&
+            named.Learn(Ran(("opus",Opus,6))) && named.Resolve("opus")==Opus && !File.ReadAllText(Path.Combine(named.Folder,"aliases.seen.json")).Contains("opus"),
+            "a person's aliases.json comes first, the learned file takes only the known short names, and a name that runs as usual again is forgotten");
+        string seenFile=Path.Combine(named.Folder,"aliases.seen.json");
+        File.WriteAllText(seenFile,"{\"haiku\":\"claude-haiku-5-7\"}");
+        bool held2;
+        using(new FileStream(seenFile,FileMode.Open,FileAccess.Read,FileShare.None))
+            held2=!named.Learn(Ran(("sonnet","claude-sonnet-5-7",9)));
+        bool intact=File.ReadAllText(seenFile)=="{\"haiku\":\"claude-haiku-5-7\"}" && named.Resolve("haiku")=="claude-haiku-5-7" && named.Resolve("sonnet")==Sonnet;
+        File.WriteAllText(seenFile,"{ \"opus\": ");
+        check(held2 && intact && named.Resolve("opus")==Opus && named.Learn(Ran(("sonnet","claude-sonnet-5-7",9))) && named.Resolve("sonnet")=="claude-sonnet-5-7" &&
+            File.ReadAllText(seenFile).Contains("\"sonnet\": \"claude-sonnet-5-7\""),
+            "a learned-names file that is in use just now is not written over, and a damaged one is written anew");
+        var original=OfficialGuide.Transport;
+        try
+        {
+            OfficialGuide.Transport=()=>new Fake(request=>new(HttpStatusCode.NotFound) {RequestMessage=request});
+            var (taught,teacher)=Fresh("taught");
+            teacher.Run(new(Day(-7),Day(0),1,1,[],Ran(("sonnet","claude-sonnet-5-7",3))),CancellationToken.None,Day(0)).GetAwaiter().GetResult();
+            check(taught.Resolve("sonnet")=="claude-sonnet-5-7","a fill run takes in the short names it saw");
+        }
+        finally { OfficialGuide.Transport=original; }
+
+        // Desktop: a folder that cannot be named in the list, and a Desktop that a sign-in link opens.
+        string odd=Path.Combine(root,"watch;odd","GuidePlugin"),plain=Path.Combine(root,"watch-link","GuidePlugin");
+        check(!ModelGuides.PluginNameable(odd) && ModelGuides.PluginNameable(plain) && ModelGuides.PluginFolders(null,odd,true)==null &&
+            ModelGuides.PluginFolders(@"C:\other",odd,true)==@"C:\other","a plugin folder with the list separator in its path is not put in the list");
+        string linkRoot=Path.Combine(root,"watch-link");
+        Directory.CreateDirectory(linkRoot);
+        bool none=DesktopLinks.Guides(linkRoot)==(plain,false);
+        var prefs=Preferences.Load(linkRoot);
+        prefs.ApplyModelGuides=true;
+        prefs.Save(linkRoot);
+        bool unwritten=DesktopLinks.Guides(linkRoot)==(plain,false);
+        ModelGuides.WritePlugin(plain,"http://127.0.0.1:45678/"+new string('a',48)+"/hook");
+        var on=DesktopLinks.Guides(linkRoot);
+        prefs.ApplyModelGuides=false;
+        prefs.Save(linkRoot);
+        var off=DesktopLinks.Guides(linkRoot);
+        File.WriteAllText(Path.Combine(linkRoot,"dashboard.json"),"{ broken");
+        var profile=new DesktopProfile("",Path.Combine(linkRoot,"data"),false,Guid.Empty,Guid.Empty);
+        const string link="claude://claude.ai/magic-link#token";
+        var opened=DesktopLinks.Options("Claude.exe",profile,link,on);
+        var usual=DesktopLinks.Options("Claude.exe",profile,link);
+        string inherited=Environment.GetEnvironmentVariable(ModelGuides.PluginVariable) ?? "";
+        // A dashboard that itself was started with the folder in the variable hands it on unless told to take it out.
+        var carried=new System.Diagnostics.ProcessStartInfo("Claude.exe");
+        carried.Environment[ModelGuides.PluginVariable]=@"C:\other;"+plain;
+        ModelGuides.SetPlugin(carried,off);
+        check(none && unwritten && on==(plain,true) && off==(plain,false) && DesktopLinks.Guides(linkRoot)==null &&
+            opened.Environment[ModelGuides.PluginVariable]==ModelGuides.PluginFolders(inherited,plain,true) &&
+            opened.ArgumentList.SequenceEqual(["--user-data-dir="+profile.Data,"--",link]) &&
+            (usual.Environment.TryGetValue(ModelGuides.PluginVariable,out var left) ? left ?? "" : "")==inherited &&
+            carried.Environment[ModelGuides.PluginVariable]==@"C:\other",
+            "a Desktop opened by a sign-in link is given the plugin folder when the feature is on and the folder is written, and has it taken out when the feature is off");
+    }
+
     // Optional desktop check (relay-smoke guides): the guide window, a fill and the section picker, driven as a
     // person would. The official pages are the made-up ones above, so nothing is asked of the network.
-    public static int Window(System.Windows.Application app,Preferences opts,string root,string report)
+    // reading: with "Claude reads before a text is added" turned on, and a stand-in that answers for Claude.
+    public static int Window(System.Windows.Application app,Preferences opts,string root,string report,bool reading=false)
     {
         opts.Executable="";
         opts.ApplyModelGuides=true;
+        opts.JudgeModelGuides=reading;
+        // The folder the sessions worked in, with instructions of its own, and the account's own instructions.
+        string work=Directory.CreateDirectory(Path.Combine(root,"work")).FullName;
+        File.WriteAllText(Path.Combine(work,"CLAUDE.md"),"# 프로젝트 지시\n테스트를 먼저 돌린다.\n");
+        File.WriteAllText(Path.Combine(opts.Profiles[0].Directory,"CLAUDE.md"),"# 내 지시\n항상 한국어로 답한다.\nCRITICAL: 반드시 모든 파일을 끝까지 읽어라.\n");
+        var put=new List<(string System,string Question,string Schema)>();
+        GuideJudge.Stand=!reading ? null : (system,question,schema,_)=>{
+            lock(put)put.Add((system,question,schema));
+            return Task.FromResult(schema.Contains("\"verdicts\"") ? AllReal(question)
+                : schema.Contains("\"relation\"") ? Json("""{"relation":"none"}""")
+                : schema.Contains("\"proposals\"") ? Json("""{"proposals":[{"file":"account1/CLAUDE.md","line":3,"reason":"이 모델은 강조한 지시에 과하게 반응한다고 가이드가 말합니다.","instead":"필요한 파일을 끝까지 읽는다."}]}""")
+                : null);
+        };
         int tick=0;
         string At()=>DateTimeOffset.UtcNow.AddHours(-2).AddSeconds(tick++).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
         string User(string text)=>JsonSerializer.Serialize(new {type="user",timestamp=At(),origin=new {kind="human"},message=new {role="user",content=text}});
-        string Says(string model,string text,string effort)=>JsonSerializer.Serialize(new {type="assistant",timestamp=At(),effort,
+        string Says(string model,string text,string effort)=>JsonSerializer.Serialize(new {type="assistant",timestamp=At(),effort,cwd=work,
             message=new {model,stop_reason="end_turn",content=new object[]{new {type="text",text}}}});
-        // Fable stopped early twice in each of two sessions. Opus has one session with nothing to see.
+        string Reads(string model)=>JsonSerializer.Serialize(new {type="assistant",timestamp=At(),effort="medium",cwd=work,
+            message=new {model,stop_reason="tool_use",content=new object[]{new {type="tool_use",id="toolu_1",name="Read",input=new {}}}}});
+        string Handed(string model)=>JsonSerializer.Serialize(new {type="attachment",timestamp=At(),attachment=new {type="hook_additional_context",
+            hookEvent="PreToolUse",hookName="PreToolUse:Read",content=new[]{"<model-guide model=\""+model+"\">\nStanding adjustments.\n</model-guide>"}}});
+        // Fable stopped early twice in each of two sessions of ten turns that used a tool from the start, and the
+        // first of them was handed a guide there. Opus has one session with nothing to see.
         string projects=Directory.CreateDirectory(Path.Combine(opts.Profiles[0].Directory,"projects","C--work")).FullName;
         for(int i=0;i<2;i++)
-            File.WriteAllLines(Path.Combine(projects,Guid.NewGuid()+".jsonl"),[User("작업해줘"),Says(Fable,"끝났습니다.","medium"),
-                User("계속"),Says(Fable,"더 했습니다.","medium"),User("계속"),Says(Fable,"모두 끝났습니다.","medium")]);
+            File.WriteAllLines(Path.Combine(projects,Guid.NewGuid()+".jsonl"),[User("작업해줘"),Reads(Fable),..(i==0 ? new[]{Handed(Fable)} : []),Says(Fable,"끝났습니다.","medium"),
+                User("계속"),Says(Fable,"더 했습니다.","medium"),User("계속"),Says(Fable,"모두 끝났습니다.","medium"),
+                ..Enumerable.Range(1,7).SelectMany(n=>new[]{User($"{n}번 파일도 같은 방식으로 고쳐줘"),Says(Fable,$"{n}번 파일을 고쳤습니다.","medium")})]);
         File.WriteAllLines(Path.Combine(projects,Guid.NewGuid()+".jsonl"),[User("정리해줘"),Says(Opus,"정리했습니다.","high")]);
         var asked=new List<string>();
         var original=OfficialGuide.Transport;
@@ -859,18 +1348,58 @@ internal static class GuideChecks
                 async Task Steps(Dialog guide)
                 {
                     await Wait(()=>Texts(guide).Contains("effort  medium 100%"),"seven-day analysis");
+                    if(!Texts(guide).Contains("가이드를 받은 세션 1 · 받은 뒤 메인 턴 10 · 그 100개당  일찍 멈춤 20 (2회)"))
+                        throw new Exception("the turns that were handed a guide: "+string.Join(" / ",Texts(guide).Where(t=>t.Contains("세션"))));
                     if(!Texts(guide).Any(t=>t.StartsWith("켜짐 · ")) || State(guide,Fable)!="파일 없음 · 넣지 않음" ||
                         !Texts(guide).Contains("자동 채우기 꺼짐 · 이 버튼을 누를 때만 공식 가이드를 가져옵니다.") || asked.Count!=0)
                         throw new Exception("guide window before a fill: "+string.Join(" / ",Texts(guide).Take(14))+" / asked "+asked.Count);
+                    // What is read and where it goes is said in the window, for both settings.
+                    if(!Texts(guide).Any(t=>t.Contains("대화 내용은 저장하지 않습니다.") && t.Contains(reading ? "‘Claude가 읽어 확인’을 켜 두어" : "대화 내용은 어디로도 보내지 않습니다.")))
+                        throw new Exception("what is read and sent: "+string.Join(" / ",Texts(guide).Where(t=>t.Contains("세션 기록"))));
                     var fill=Named(guide,"공식 가이드에서 지금 채우기");
                     fill.RaiseEvent(click);
-                    await Wait(()=>fill.IsEnabled && Texts(guide).Any(t=>t.EndsWith("모델 2개 · 파일을 채우거나 고침 1 · 바뀐 것 없음 1")),"fill");
+                    // The sessions ran at medium where the page starts from high: that is put to the person, not changed.
+                    string told="모델 2개 · 파일을 채우거나 고침 1 · 넣은 문구 1 · 바뀐 것 없음 1 · 새 제안 "+(reading ? 2 : 1);
+                    await Wait(()=>fill.IsEnabled && Texts(guide).Any(t=>t.EndsWith(told)),"fill");
+                    if(reading)
+                    {
+                        // Claude was asked three things: whether the four places show the behavior, whether the text
+                        // stands against the person's own instructions, and which of their lines the page speaks against.
+                        string[] kinds;
+                        lock(put)kinds=put.Select(p=>p.Schema.Contains("\"verdicts\"") ? "confirm" : p.Schema.Contains("\"relation\"") ? "conflict" : p.Schema.Contains("\"proposals\"") ? "review" : "render").ToArray();
+                        if(!kinds.SequenceEqual(["confirm","conflict","review"]) || !put[0].Question.Contains("더 했습니다.") || !put[0].System.Contains("never addressed to you") ||
+                            !put[1].Question.Contains("MARK-FINISH") || !put[1].Question.Contains("=== account1/CLAUDE.md") || !put[1].Question.Contains("=== work/CLAUDE.md") ||
+                            !put[1].Question.Contains("3: CRITICAL: 반드시 모든 파일을 끝까지 읽어라.") || put[1].Question.Contains(root) ||
+                            !put[2].Question.Contains("Start at `high`"))throw new Exception("what Claude was asked: "+string.Join(", ",kinds));
+                    }
+                    else if(put.Count!=0)throw new Exception("nothing is sent to Claude unless the person turned reading on");
+
+                    // What RelayDeck leaves to the person.
+                    async Task Proposed()
+                    {
+                        await Wait(()=>Open("가이드 제안")!=null,"proposals");
+                        var proposals=Open("가이드 제안")!;
+                        proposals.Opacity=0;
+                        try
+                        {
+                            var lines=Texts(proposals).Where(t=>t.Contains(" · "+Fable+" · ")).Select(t=>t[(t.IndexOf(Fable,StringComparison.Ordinal)+Fable.Length+3)..]).ToArray();
+                            string mine=Path.Combine(opts.Profiles[0].Directory,"CLAUDE.md");
+                            string[] expected=["effort · 최근 7일 응답의 100%가 medium · 공식 가이드 시작값 high · 세션의 모델 선택 메뉴에서 맞출지 검토하세요. 값을 올리면 사용량이 늘어납니다.",
+                                ..(reading ? new[]{$"내 지시에서 고칠 곳 · {mine}:3 · 이 모델은 강조한 지시에 과하게 반응한다고 가이드가 말합니다.\n바꿀 문장: 필요한 파일을 끝까지 읽는다."} : [])];
+                            if(!lines.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)))throw new Exception("proposals: "+string.Join(" / ",lines));
+                            Capture(proposals,reading ? "guide-proposals-reading.png" : "guide-proposals.png");
+                        }
+                        finally { proposals.DialogResult=true; }
+                    }
+                    var proposed=Proposed();
+                    Named(guide,"제안").RaiseEvent(click);
+                    await proposed;
                     if(guides.Read(Fable)?.Contains("MARK-FINISH")!=true || guides.Read(Fable)!.Contains("MARK-UPDATES") || guides.Read(Opus)!=null ||
                         !State(guide,Fable).EndsWith(" · 공식 문구 1개 (자동)") || State(guide,Opus)!="파일 없음 · 넣지 않음 · 관찰된 행동에 맞는 공식 문구 없음" ||
                         !Texts(guide).Contains("effort  medium 100%  |  공식 가이드 시작값 high") || !Texts(guide).Contains("effort  high 100%  |  공식 가이드 시작값 medium") ||
                         !asked.Order().SequenceEqual(["GET "+Docs+Fable+".md","GET "+Docs+Opus+".md"]))
                         throw new Exception("fill from the official pages: "+string.Join(" / ",asked));
-                    Capture(guide,"model-guides.png");
+                    Capture(guide,reading ? "model-guides-reading.png" : "model-guides.png");
 
                     await Pick(guide,Fable,async picker=>{
                         // The consent box is in the picker from the start, hidden.
@@ -879,8 +1408,10 @@ internal static class GuideChecks
                         var shown=Texts(picker);
                         if(!boxes.Select(b=>b.Content as string).SequenceEqual(["Finish the task","Keep people informed"]) ||
                             boxes[0].IsChecked!=true || boxes[1].IsChecked!=false ||
-                            !shown.Any(t=>t.StartsWith("A turn ends before the work is done\n최근 7일 · 일찍 멈춤 4회(세션 2개)")) ||
-                            !shown.Any(t=>t.StartsWith("Long agentic turns look silent\n최근 7일 · 말 없는 긴 작업 0회")) ||
+                            !shown.Any(t=>t.StartsWith("A turn ends before the work is done\n최근 7일, 도구를 쓴 세션 · 일찍 멈춤 4회(세션 2개)") &&
+                                t.Contains("\n자동으로 넣음 ") && t.Contains(" · 그때 일찍 멈춤 메인 턴 100개당 20 · ") &&
+                                t.EndsWith(" 이후, 가이드를 받은 뒤의 메인 턴이 30개 이상이면 효과를 확인합니다.")) ||
+                            !shown.Any(t=>t.StartsWith("Long agentic turns look silent\n최근 7일, 도구를 쓴 세션 · 말 없는 긴 작업 0회")) ||
                             !shown.Any(t=>t.Contains("시작점으로 드는 effort는 high")) ||
                             !RelaySmoke.Find<System.Windows.Controls.TextBox>(picker).Select(t=>t.Text).SequenceEqual([
                                 "# Finishing\nKeep going until the work is done. MARK-FINISH","MARK-UPDATES Say in a line what you are about to do."]))
@@ -890,7 +1421,7 @@ internal static class GuideChecks
                         boxes[1].IsChecked=true;
                         Named(picker,"적용").RaiseEvent(click);
                     });
-                    if(guides.Read(Fable)!="MARK-UPDATES Say in a line what you are about to do." || !State(guide,Fable).EndsWith(" · 공식 문구 1개 (직접 고름)"))
+                    if(Plain(guides.Read(Fable))!=Updates || !State(guide,Fable).EndsWith(" · 공식 문구 1개 (직접 고름)"))
                         throw new Exception("a picked section must replace the file: "+State(guide,Fable));
 
                     File.AppendAllText(guides.PathOf(Fable),"My own line. MARK-MINE\r\n");
@@ -919,43 +1450,80 @@ internal static class GuideChecks
                             throw new Exception("nothing can be applied for a model without a page");
                         picker.DialogResult=false;
                     });
+
+                    // The record of what was put in and taken out, newest first.
+                    async Task Read()
+                    {
+                        await Wait(()=>Open("가이드 변경 기록")!=null,"change record");
+                        var record=Open("가이드 변경 기록")!;
+                        record.Opacity=0;
+                        try
+                        {
+                            var lines=Texts(record).Where(t=>t.Contains(" · "+Fable+" · ")).Select(t=>t[(t.IndexOf(Fable,StringComparison.Ordinal)+Fable.Length+3)..]).ToArray();
+                            // Only the run over every model reads first. What a person asks for in the picker is put in as asked.
+                            if(!lines.SequenceEqual(["자동 선택으로 되돌림 · 문구 1개","넣음 · Finish the task · 일찍 멈춤 4회(세션 2개), 메인 턴 100개당 20",
+                                "직접 고름 · 문구 1개","넣음 · Finish the task · 일찍 멈춤 4회(세션 2개), 메인 턴 100개당 20"+(reading ? " · Claude가 읽은 4곳 중 4곳에서 확인" : ""),
+                                ModelGuides.Page(Fable)]) || !Texts(record).Contains($"출처 · {Fable} · {ModelGuides.Page(Fable)}"))
+                                throw new Exception("change record: "+string.Join(" / ",lines));
+                            Capture(record,reading ? "guide-changes-reading.png" : "guide-changes.png");
+                        }
+                        finally { record.DialogResult=true; }
+                    }
+                    var recorded=Read();
+                    Named(guide,"변경 기록").RaiseEvent(click);
+                    await recorded;
                     Named(guide,"닫기").RaiseEvent(click);
                 }
                 var driving=Drive();
                 Dialog.ShowModelGuides(window,window,true);
                 await driving;
-                File.WriteAllText(report,"Guide window, fill from official pages, section picker, consent before replacing a hand-edited file\nPASS\n");
+                if(reading && put.Count!=3)throw new Exception("the picker asks nothing of Claude: "+put.Count);
+                File.WriteAllText(report,(reading ? "With reading by Claude turned on (a stand-in answers): " : "")+
+                    "Guide window, fill from official pages, proposals, section picker with what each added section did, consent before replacing a hand-edited file, change record\nPASS\n");
                 app.Shutdown(0);
             }
             catch(Exception e){File.WriteAllText(report,e.ToString());app.Shutdown(1);}
-            finally { OfficialGuide.Transport=original; }
+            finally { OfficialGuide.Transport=original;GuideJudge.Stand=null; }
         };
         return app.Run(window);
     }
 
     // By hand, against the real documentation site: reads the transcripts under the given projects folders,
     // fills guide files under <folder>\ModelGuides and prints what was chosen. Numbers and section titles only.
+    // A first argument of "+N" runs as if N days from now, to see the checks that come a week after a section is added.
     public static int Fill(string folder,string[] projects)
     {
+        DateTimeOffset? now=null;
+        if(projects is [['+',..var days],..var rest] && double.TryParse(days,System.Globalization.CultureInfo.InvariantCulture,out double ahead))
+        {
+            now=DateTimeOffset.UtcNow.AddDays(ahead);
+            projects=rest;
+        }
         var guides=new ModelGuides(Path.GetFullPath(folder));
         var sources=new GuideSources(guides);
         var until=DateTimeOffset.Now;
         var digest=GuideDigest.Scan(projects,until.AddDays(-7),until,CancellationToken.None);
         Console.WriteLine($"Transcripts {digest.Transcripts}, {digest.Bytes/1048576d:N0} MB, models {digest.Models.Count}");
-        var results=sources.Run(digest,CancellationToken.None).GetAwaiter().GetResult();
+        var results=sources.Run(digest,CancellationToken.None,now).GetAwaiter().GetResult();
         var state=sources.Load();
         foreach(var result in results)
         {
             var model=digest.Models.FirstOrDefault(m=>m.Model==result.Model);
-            Console.WriteLine($"{result.Model}: {result.Outcome}, sections {result.Sections}, effort {state[result.Model].Effort ?? "-"}, main turns {model?.MainTurns ?? 0}, "+
-                $"file {(guides.Read(result.Model)?.Length ?? 0)} chars");
+            Console.WriteLine($"{result.Model}: {result.Outcome}, sections {result.Sections} (added {result.Added}, dropped {result.Dropped}), effort {state[result.Model].Effort ?? "-"}, "+
+                $"main turns {model?.MainTurns ?? 0}, file {(guides.Read(result.Model)?.Length ?? 0)} chars");
+            if(model?.Guided is {} given)
+                Console.WriteLine($"   given the guide: sessions {given.Sessions}, main turns {given.MainTurns}"+
+                    string.Concat(given.Signals.OrderBy(s=>s.Key,StringComparer.Ordinal).Select(s=>$", {s.Key} {s.Value.Count} ({s.Value.Per100:0.#} per 100)")));
             if(result.Outcome is FillOutcome.NoPage or FillOutcome.Failed)continue;
             var page=sources.Page(result.Model,CancellationToken.None).GetAwaiter().GetResult()!;
             foreach(var section in page.Sections)
                 Console.WriteLine($"   {(state[result.Model].Sections.Contains(section.Title) ? "[x]" : "[ ]")} {section.Title} | texts {section.Texts.Count} ({section.Texts.Sum(t=>t.Length)} chars) | "+
                     (section.Signals.Count==0 ? "no counted behavior" : string.Join(", ",section.Signals.Select(s=>
-                        s+" "+(model?.Signals.GetValueOrDefault(s) is {} seen ? $"{seen.Count} in {seen.Sessions} sessions" : "0")))));
+                        s+" "+(model?.Signals.GetValueOrDefault(s) is {} seen ? $"{seen.Count} in {seen.Sessions} sessions, {seen.Per100:0.#} per 100" : "0")))));
         }
+        Console.WriteLine("Change record, newest first:");
+        foreach(string line in Dialog.ChangeLines(state))Console.WriteLine("   "+line);
+        Console.WriteLine("Learned short names: "+(File.Exists(Path.Combine(guides.Folder,"aliases.seen.json")) ? File.ReadAllText(Path.Combine(guides.Folder,"aliases.seen.json")).ReplaceLineEndings(" ") : "none"));
         return 0;
     }
 
