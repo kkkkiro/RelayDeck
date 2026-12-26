@@ -42,8 +42,8 @@ internal sealed class DashboardTray : IDisposable
     public static bool HideOnClose(bool optedIn,bool available,bool exiting,bool updating)=>
         optedIn && available && !exiting && !updating;
 
-    public void Notify(string message,string title="RelayDeck · 한도 알림",bool warning=true)=>icon.ShowBalloonTip(8000,title,
-        message.Length>240 ? message[..239]+"…" : message,warning ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+    public void Notify(string message)=>icon.ShowBalloonTip(8000,"RelayDeck · 한도 알림",
+        message.Length>240 ? message[..239]+"…" : message,Forms.ToolTipIcon.Warning);
 
     public void Dispose()
     {

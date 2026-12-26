@@ -8,7 +8,7 @@ internal static class DiagnosticsLog
     const int MaxSize=128*1024;
     static readonly object Gate=new();
     static bool Allowed(string area,string code)=>
-        area is "desktop" or "usage" or "update" or "backup" or "settings" or "tray" or "terminal" or "guide" &&
+        area is "desktop" or "usage" or "update" or "backup" or "settings" or "tray" or "terminal" &&
         code is "conflict" or "failed" or "rollback" or "recovered" or "check-failed" or "blocked"
             or "restore" or "undo" or "pruned" or "retry" or "launch-failed" or "unavailable";
 

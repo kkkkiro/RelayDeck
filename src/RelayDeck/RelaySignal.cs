@@ -28,15 +28,13 @@ internal sealed record RelaySignal(Guid Session,string Kind,string Model,string 
 
     public static string Pipe(Guid id)=>"RelayDeck-"+id.ToString("N");
 
-    // guide: the model-guide hook address, given only when the CLI is new enough for those hooks.
-    public static string Settings(Guid channel,string exe,string? guide=null)
+    public static string Settings(Guid channel,string exe)
     {
         var entries=new Dictionary<string,object>();
         // Keep the event list compatible with 2.1.310. Unknown hooks block interactive startup.
         foreach(string name in new[]{"SessionStart","UserPromptSubmit","PostModelSwitch","Stop","StopFailure"})
             entries[name]=new[]{new {hooks=new[]{new {type="command",command=exe,
                 args=new[]{"--relay-event",channel.ToString("N")},timeout=4}}}};
-        if(guide!=null)ModelGuides.AddHooks(entries,guide);
         return JsonSerializer.Serialize(new {hooks=entries});
     }
 

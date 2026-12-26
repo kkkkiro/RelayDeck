@@ -66,7 +66,6 @@ internal static class Program
                     if(!callback.WaitForExit(5000))return 3;
                     Thread.Sleep(300);
                 }
-                else if(args.Contains("--json-schema"))return GuideChecks.Answer(args);
                 else if(args.Contains("-p"))
                 {
                     var request=Console.ReadLine() ?? "";
@@ -125,10 +124,6 @@ internal static class Program
                 return 0;
             }
             if(args is ["operations"]) { OperationsChecks.Run(Assert);return 0; }
-            if(args is ["guides"]) { GuideChecks.Run(Assert);Console.WriteLine(count+" checks passed.");return 0; }
-            if(args is ["guide-live",var guideRoot])return GuideChecks.Live(guideRoot);
-            if(args is ["guide-fill",var fillRoot,..var projects])return GuideChecks.Fill(fillRoot,projects);
-            if(args is ["guide-judge",var judgeRoot,var account,..var asModel])return GuideChecks.Judge(judgeRoot,account,asModel.FirstOrDefault() ?? "haiku");
             Evaluate();
             OperationsChecks.Run(Assert);
             UsageChecks.Run(Assert);
@@ -140,7 +135,6 @@ internal static class Program
             LinkChecks();
             WebChecks();
             RelayChecks();
-            GuideChecks.Run(Assert);
             LaunchTest().GetAwaiter().GetResult();
             if(args.FirstOrDefault()!="core") Render();
             Console.WriteLine(count+" checks passed.");

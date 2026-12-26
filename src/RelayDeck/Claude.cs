@@ -87,14 +87,14 @@ internal sealed record Claude(string Exe, string? Script = null)
     }
 
     // Only terminate a child we started specifically for a read. Login and coding terminals keep running.
-    async Task<string> Read(Profile? profile, string? stdin, string[] args, CancellationToken token, int seconds = 22)
+    async Task<string> Read(Profile? profile, string? stdin, string[] args, CancellationToken token)
     {
         var cwd = QueryFolder;
         Directory.CreateDirectory(cwd);
         token.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = Options(profile, cwd, true, args) };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        cts.CancelAfter(TimeSpan.FromSeconds(seconds));
+        cts.CancelAfter(TimeSpan.FromSeconds(22));
         if (!process.Start()) throw new IOException("CLI 시작 실패");
         using var registration = cts.Token.Register(() => {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
@@ -154,24 +154,6 @@ internal sealed record Claude(string Exe, string? Script = null)
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new(auth?.User, [], "조회 시간 초과 · 다시 시도하세요."); }
         catch (Exception) when (!token.IsCancellationRequested) { return new(auth?.User, [], "조회 실패 · CLI와 네트워크를 확인하세요."); }
-    }
-
-    // One question to a model, answered in the shape of the schema. No tools, no MCP servers, nothing of the
-    // person's own setup (CLAUDE.md, plugins, hooks) and no saved session: the model can only read and answer.
-    // Null when there was no usable answer.
-    public async Task<JsonElement?> Ask(Profile p,string model,string system,string question,string schema,CancellationToken token)
-    {
-        string raw = await Read(p, question, ["-p", "--model", model, "--safe-mode", "--tools", "", "--strict-mcp-config",
-            "--no-session-persistence", "--output-format", "json", "--system-prompt", system, "--json-schema", schema], token, 180);
-        string last = raw.Split('\n').LastOrDefault(line => line.TrimStart().StartsWith('{')) ?? "";
-        try
-        {
-            using var doc = JsonDocument.Parse(last);
-            var answer = doc.RootElement;
-            return answer.Field("is_error").ValueKind == JsonValueKind.False && answer.Field("structured_output").ValueKind == JsonValueKind.Object
-                ? answer.Field("structured_output").Clone() : null;
-        }
-        catch (JsonException) { return null; }
     }
 
     public Task Login(Profile p,Action<string> open,Action failed,CancellationToken token)

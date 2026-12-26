@@ -29,8 +29,7 @@ internal static class ScreenHelp
         ["TerminalShare"]=new("합치기 · 계정별","‘합치기’ 계정끼리만 같은 작업 폴더의 대화를 이어갑니다. ‘계정별’에서는 ••• → 이 계정 세션 이어가기로 이전 대화를 고릅니다."),
         ["TerminalLaunch"]=new("실행 · 이어서","선택한 계정으로 Claude Code 터미널을 엽니다. 대화를 바꾸려면 기존 터미널에서 /exit로 종료하세요."),
         ["Connect"]=new("기존 세션 연결","터미널에서 저장한 대화를 선택합니다. 연결하면 다른 계정에서도 ‘이어서’를 누를 수 있습니다."),
-        ["Switch"]=new("자동 전환","터미널에서 ‘합치기’를 고른 계정 중 설정에서 참여를 허용한 계정으로만 전환합니다."),
-        ["Guides"]=new("모델 가이드","설정에서 켜면 RelayDeck에서 여는 Desktop의 Code 세션과 터미널 세션이 처음 도구를 쓸 때 사용 중인 모델의 가이드 파일을 덧붙입니다. 파일이 없는 모델에는 아무것도 넣지 않습니다. 자동 채우기를 켜면 공식 가이드에서 관찰된 행동에 맞는 문구를 가져와 파일을 채웁니다.")
+        ["Switch"]=new("자동 전환","터미널에서 ‘합치기’를 고른 계정 중 설정에서 참여를 허용한 계정으로만 전환합니다.")
     };
 }
 
@@ -97,7 +96,6 @@ internal sealed partial class Dialog
         Section("Claude Desktop","Share","Launch","Keep","Manage");
         Section("계정과 잔여 한도","Add","Account","Five","Week","Model","Reset","Refresh","Trends","Background");
         Section("터미널 전용 기능","Folder","TerminalShare","TerminalLaunch","Connect","Switch");
-        Section("Desktop과 터미널 공통","Guides");
         guide.ShowDialog();
     }
 }

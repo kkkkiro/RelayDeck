@@ -282,36 +282,6 @@ internal sealed partial class Dialog : Window
         auto.Click+=(_,_)=>UpdateChoices();
         UpdateChoices();
         relayGroup.Children.Add(panel);
-        d.body.Children.Add(Caption("모델 가이드"));
-        var guide=new CheckBox { Content="사용 중인 모델의 가이드를 Claude Code 세션에 자동 적용",IsChecked=current.ApplyModelGuides,
-            VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
-        d.body.Children.Add(guide);
-        d.body.Children.Add(Info("모델마다 가이드 파일을 두면 RelayDeck에서 여는 Desktop의 Code 세션과 터미널 세션, 그 서브에이전트에 해당 모델의 가이드를 덧붙입니다. "+
-            "파일이 없는 모델에는 아무것도 넣지 않습니다. 적용한 뒤 RelayDeck에서 여는 Desktop과 터미널부터 해당하며, "+
-            $"터미널은 Claude Code {ModelGuides.MinimumCli} 이상이 필요합니다."));
-        var guideFill=new CheckBox { Content="공식 가이드에서 가이드 파일을 자동으로 채우기",IsChecked=current.FillModelGuides,
-            Margin=new Thickness(0,12,0,0),VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
-        d.body.Children.Add(guideFill);
-        d.body.Children.Add(Info("하루에 한 번 Anthropic 문서 사이트에서 모델별 프롬프트 가이드를 가져와, 최근 7일 세션에서 실제로 관찰된 행동에 해당하는 "+
-            "공식 문구만 모델마다 7일에 하나씩 파일에 넣습니다. 직접 쓰거나 고친 파일은 바꾸지 않습니다. 요청에는 모델 ID와 RelayDeck 버전만 들어갑니다."));
-        var guideJudge=new CheckBox { Content="문구를 넣기 전에 Claude가 읽어 확인",IsChecked=current.JudgeModelGuides,
-            Margin=new Thickness(0,12,0,0),VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(5,0,0,0) };
-        d.body.Children.Add(guideJudge);
-        d.body.Children.Add(Info("횟수만으로 넣지 않고, 그 행동이 세어진 대화의 짧은 발췌(요청, 마지막 응답, 다음 입력)를 Claude가 읽어 실제로 그 행동인지 확인한 뒤에 넣습니다. "+
-            "내 지시 파일(CLAUDE.md, rules, agents, 메모리 색인)과 겹치거나 충돌하는 문구는 넣지 않고 제안으로 돌리며, 공식 가이드에 비추어 내 지시에서 고칠 곳도 제안합니다. "+
-            "읽을 내용은 이 PC의 Claude Code로, 로그인된 계정 하나(화면의 위에서부터 첫 계정, 그 계정이 답하지 않으면 그다음 계정)를 통해 Claude("+
-            MainWindow.JudgeModel(current.GuideJudgeModel)+")에게 보내며 그 계정의 사용량을 조금 씁니다. 등록한 모든 계정의 세션 발췌와 지시 파일이 그 계정으로 보내집니다. "+
-            "RelayDeck은 발췌를 저장하지 않고 판단 결과의 숫자와 제안만 남깁니다."));
-        void GuideChoices()
-        {
-            guideFill.IsEnabled=guide.IsChecked==true;
-            guideJudge.IsEnabled=guide.IsChecked==true;
-        }
-        guide.Click+=(_,_)=>GuideChoices();
-        GuideChoices();
-        var guideFiles=new Button {Content="모델 가이드 열기",Margin=new Thickness(0,12,0,0),HorizontalAlignment=HorizontalAlignment.Left};
-        guideFiles.Click+=(_,_)=>ShowModelGuides(owner,d,guide.IsChecked==true);
-        d.body.Children.Add(guideFiles);
         d.body.Children.Add(Caption("Windows 알림 및 백그라운드 실행"));
         CheckBox Toggle(string text,bool enabled)
         {
@@ -385,9 +355,6 @@ internal sealed partial class Dialog : Window
             current.ShowUsed=used.IsChecked==true;
             current.AutoSwitch=auto.IsChecked==true;
             current.PreferSoonestReset=byReset.IsChecked==true;
-            current.ApplyModelGuides=guide.IsChecked==true;
-            current.FillModelGuides=guideFill.IsChecked==true;
-            current.JudgeModelGuides=guideJudge.IsChecked==true;
             if(allowRelay && current.AutoSwitch)
                 foreach(var choice in choices.Where(x=>x.Key.Length!=0))
                 {

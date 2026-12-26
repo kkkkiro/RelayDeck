@@ -111,13 +111,11 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
         }
         throw new FileNotFoundException("Claude Desktop 설치를 확인하세요.");
     }
-    // guides: the model-guide plugin folder for the Code sessions this Desktop will start, and whether to use it.
-    internal ProcessStartInfo LaunchOptions(string? app=null,(string Folder,bool Use)? guides=null)
+    internal ProcessStartInfo LaunchOptions(string? app=null)
     {
         var start=new ProcessStartInfo(app??ApplicationPath()){UseShellExecute=false};
         if(!Default)start.ArgumentList.Add("--user-data-dir="+Data);
         Claude.SetAccount(start,Config);
-        ModelGuides.SetPlugin(start,guides);
         // Claude Code's optional subprocess scrub strips CLAUDE_CONFIG_DIR as
         // well as secrets. Don't turn a user's security setting off to launch.
         if(start.Environment.TryGetValue("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",out var scrub) &&
@@ -125,10 +123,10 @@ internal sealed record DesktopProfile(string Config,string Data,bool Default,Gui
             throw new InvalidOperationException("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB 설정으로 하위 작업에 계정 폴더를 전달할 수 없어 실행을 중단했습니다.");
         return start;
     }
-    public void Launch(string email,string? testExecutable=null,(string Folder,bool Use)? guides=null)
+    public void Launch(string email,string? testExecutable=null)
     {
         if(!Matches(email) || !Ordinary())throw new InvalidOperationException("Desktop 로그인 계정이 바뀌었습니다. 계정을 다시 확인하세요.");
-        var options=LaunchOptions(testExecutable,guides);
+        var options=LaunchOptions(testExecutable);
         if(testExecutable!=null)options.CreateNoWindow=true;
         using var app=Process.Start(options) ?? throw new IOException();
     }
