@@ -13,7 +13,7 @@ internal sealed partial class DesktopSessions(string storageRoot)
     // Tie order when several active profiles disagree: prefer the more restrictive mode.
     enum Selection { Plan, Manual, Auto }
     sealed record Card(string File,long Size,DateTime Stamp,Guid Conversation,long Activity,long Turns,long TitleAt,bool Archived,
-        long Created,string Cwd,ModeSettings Mode,bool Untouched)
+        long Created,string Cwd,ModeSettings Mode,bool Untouched,bool Pinned,long ArchivedAt,long FocusedAt)
     {
         public (long,long,long) Revision=>(Activity,Turns,TitleAt);
     }
@@ -27,7 +27,10 @@ internal sealed partial class DesktopSessions(string storageRoot)
         "outsideTextSinceAnswer","interruptedAwaitingPerson","postTurnSummary","postTurnSummaryFor"];
     static readonly string[] Title=["title","titleSetAtMs","titleSource"];
     static readonly string[] EmptyLists=["remoteMcpServersConfig","sessionPermissionUpdates","alwaysAllowedReasons"];
-    static readonly HashSet<string> CopyFields=[..Location,..History,..Progress,..Title,..EmptyLists,"permissionMode","spawnSeed"];
+    // Unarchiving also carries what keeps Desktop's inactivity timer from archiving the copy again.
+    static readonly string[] ArchiveHold=["lastFocusedAt","autoArchiveExempt","autoArchiveHold"];
+    static readonly HashSet<string> CopyFields=[..Location,..History,..Progress,..Title,..EmptyLists,..ArchiveHold,"isStarred",
+        "permissionMode","spawnSeed"];
 
     // Only untouched copies have exclusively our fields and empty account settings.
     // In particular an explicit Manual choice (autoChosenInApp:false) is never a legacy default.
@@ -60,7 +63,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
         var mode=row.Str("permissionMode");
         return cache[f.FullName]=new(f.FullName,f.Length,f.LastWriteTimeUtc,id,Number(row,"lastActivityAt"),
             Number(row,"completedTurns"),Number(row,"titleSetAtMs"),row.Field("isArchived").ValueKind==JsonValueKind.True,
-            Number(row,"createdAt"),row.Str("cwd"),ModeSettings.From(row,mode),UntouchedCopy(row,mode));
+            Number(row,"createdAt"),row.Str("cwd"),ModeSettings.From(row,mode),UntouchedCopy(row,mode),
+            row.Field("isStarred").ValueKind==JsonValueKind.True,Number(row,"archiveSetAtMs"),Number(row,"lastFocusedAt"));
     }
     static bool ReadFailure(Exception ex)=>DesktopProfile.FileError(ex) || ex is InvalidDataException or InvalidOperationException;
 
@@ -305,11 +309,13 @@ internal sealed partial class DesktopSessions(string storageRoot)
         }
         Dictionary<string,Owner> owners;
         ModeIndex modes;
+        SidebarIndex sidebar;
         try
         {
-            if(previous!=null && !previous.Matches(targets,OriginsFile,ModesFile))previous=null;
+            if(previous!=null && !previous.Matches(targets,OriginsFile,ModesFile,SidebarFile))previous=null;
             owners=previous?.Owners??Origins();
             modes=previous?.Modes??Modes();
+            sidebar=previous?.Sidebar??Sidebar();
         }
         catch(Exception e) when(ReadFailure(e))
         {
@@ -370,6 +376,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
         }
         var backup=Path.Combine(storageRoot,"DesktopBackups",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]);
         int total=groups.Keys.Count(k=>!excluded.Contains(k));
+        var recent=Recent(targets);
+        var settled=new List<string>();
         try
         {
             foreach(var (name,rows) in groups)
@@ -380,6 +388,7 @@ internal sealed partial class DesktopSessions(string storageRoot)
                     rows.Values.SequenceEqual(snapshot,ReferenceEqualityComparer.Instance))
                 {
                     completed![name]=snapshot;
+                    settled.Add(name);
                     ReusedGroups++;
                     shared++;
                     continue;
@@ -437,6 +446,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
                 }
                 bool complete=true;
                 int before=written;
+                var view=sidebar.View(name,rows,recent);
+                var shown=rows.ToDictionary(r=>r.Key,r=>new CardView(r.Value.Archived,r.Value.Pinned));
                 foreach(var target in targets)
                 {
                     // Read all sources and deletion markers, but only publish and verify the requested destination.
@@ -454,23 +465,36 @@ internal sealed partial class DesktopSessions(string storageRoot)
                             failure="숨긴 세션을 다시 표시할 수 없습니다.";
                             var restored=Rename(target,name,old,false);
                             if(old==newest)newest=restored;
-                            old=restored;
+                            rows[target]=old=restored;
                             written++;
                         }
                         bool copyMode=old==null || (agreed && old.Untouched && old.Mode!=newest.Mode);
-                        if(old?.Revision==newest.Revision && !copyMode){verified?.Invoke(target,name);continue;}
-                        if(!apply || target.Open){complete=false;Wait(target,name,"세션 목록을 동기화합니다.");continue;}
+                        bool stale=old?.Revision!=newest.Revision || copyMode;
+                        if(!stale && shown[target]==view){verified?.Invoke(target,name);continue;}
+                        if(!apply || target.Open)
+                        {complete=false;Wait(target,name,stale ? "세션 목록을 동기화합니다." : "보관과 고정 상태를 맞춥니다.");continue;}
                         failure="세션 파일이 변경되었거나 저장할 수 없습니다. 접근 권한을 확인한 뒤 다시 시도하세요.";
                         if(targets.Any(p=>File.Exists(Path.Combine(p.Cards,"deleted_"+name[6..^5]))))throw new IOException();
-                        Publish(target,name,newest,old,backup,copyMode);
-                        if(old==null || old.Untouched)modes.Record(target,name,newest,old,copyMode);
+                        Publish(target,name,newest,old,backup,copyMode,view,rows);
+                        shown[target]=view;
+                        // The source card can itself receive a new archived or pinned state before the others copy it.
+                        if(old==newest)newest=Read(new FileInfo(newest.File),name) with {Untouched=newest.Untouched};
+                        if(stale && (old==null || old.Untouched))modes.Record(target,name,newest,old,copyMode);
                         written++;
                     }
                     catch(Exception e) when(ReadFailure(e)){complete=false;Error(target,name,failure);}
                 }
+                if(apply)sidebar.Record(name,view,shown);
+                settled.Add(name);
                 if(!complete)continue;
                 shared++;
                 if(raw!=null && written==before)completed![name]=raw;
+            }
+            if(onlyName==null)
+            {
+                written+=SyncLayout(targets,recent,sidebar,apply,destination,backup,
+                    (target,reason,wait)=>issues.Add(new(target,"",reason,wait)));
+                if(apply)sidebar.Finish(targets,groups.Keys,settled);
             }
         }
         finally
@@ -480,10 +504,16 @@ internal sealed partial class DesktopSessions(string storageRoot)
                 try {SaveIndex(ModesFile,modes);modes.Saved();}
                 catch(Exception e) when(ReadFailure(e)){Error(destination??targets[0],"","세션 모드 기록을 저장할 수 없습니다.");}
             }
+            if(apply && sidebar.Changed)
+            {
+                try {SaveIndex(SidebarFile,sidebar);sidebar.Saved();}
+                catch(Exception e) when(ReadFailure(e)){Error(destination??targets[0],"","보관과 고정 기록을 저장할 수 없습니다.");}
+            }
         }
-        if(polling && !modes.Changed)
+        if(polling && !modes.Changed && !sidebar.Changed)
         {
-            try {lastPoll=new(targets.ToArray(),IndexStamp(OriginsFile),IndexStamp(ModesFile),owners,modes,completed!);}
+            try {lastPoll=new(targets.ToArray(),IndexStamp(OriginsFile),IndexStamp(ModesFile),IndexStamp(SidebarFile),
+                owners,modes,sidebar,completed!);}
             catch(Exception e) when(ReadFailure(e)){lastPoll=null;}
         }
         return new(total,shared,pending,errors,written,conflicts);
@@ -506,7 +536,8 @@ internal sealed partial class DesktopSessions(string storageRoot)
         if(history["left"] is JsonArray left)result["left"]=new JsonArray(left.OfType<JsonObject>().Select(Entry).ToArray());
         return result;
     }
-    static void Publish(DesktopProfile target,string name,Card source,Card? old,string backupRoot,bool copyMode)
+    static void Publish(DesktopProfile target,string name,Card source,Card? old,string backupRoot,bool copyMode,
+        CardView view,Dictionary<DesktopProfile,Card> rows)
     {
         if(!Current(source) || old!=null && !Current(old))throw new IOException();
         var incoming=Load(source.File);
@@ -553,25 +584,12 @@ internal sealed partial class DesktopSessions(string storageRoot)
             if(old==null || source.TitleAt>=old.TitleAt)
                 foreach(var field in Title)Copy(field);
         }
+        ApplyView(row,view,rows);
         if(!Current(source) || old!=null && !Current(old) || !target.Matches() || !target.Ordinary() ||
             File.Exists(Path.Combine(target.Cards,"deleted_"+name[6..^5])))throw new IOException();
         string backup=Path.Combine(backupRoot,target.Account.ToString("N"));
+        if((old?.Archived??false)!=view.Archived)ListArchived(target,name,view.Archived,backup);
         Write(target,name,row,old!=null,backup);
-        if(old==null && source.Archived)
-        {
-            const string index="archived-sessions.idx";
-            var path=Path.Combine(target.Cards,index);
-            if(!File.Exists(path))return;
-            if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))throw new IOException();
-            var info=Load(path);
-            if(info["v"]?.GetValue<int>()!=1 || info["archived"] is not JsonArray archived)throw new InvalidDataException();
-            var key=Path.GetFileNameWithoutExtension(name);
-            if(!archived.Any(v=>v?.GetValue<string>()==key))
-            {
-                archived.Add(key);
-                Write(target,index,info,true,backup);
-            }
-        }
     }
     static void Write(DesktopProfile target,string name,JsonObject row,bool replace,string backup)
     {
@@ -585,8 +603,9 @@ internal sealed partial class DesktopSessions(string storageRoot)
             if(replace)
             {
                 Directory.CreateDirectory(backup);
-                var saved=Path.Combine(backup,name);
-                if(File.Exists(saved))saved+="."+Guid.NewGuid().ToString("N");
+                string? saved=Path.Combine(backup,name);
+                // One pass can archive many sessions. The first copy of the list is the state before all of them.
+                if(File.Exists(saved))saved=name==ArchiveIndex ? null : saved+"."+Guid.NewGuid().ToString("N");
                 File.Replace(temp,path,saved);
             }
             else File.Move(temp,path);

@@ -872,6 +872,7 @@ internal static class DesktopChecks
         CheckModeTracking(check,Path.Combine(root,"tracking"));
         CheckIncrementalSync(check,Path.Combine(root,"incremental"));
         CheckSessionModes(check,Path.Combine(root,"modes"));
+        SidebarChecks.Run(check,Path.Combine(root,"sidebar"));
         var a=targets[0];var b=targets[1];var c=targets[2];
         const string main="\"C:\\Program Files\\Claude\\Claude.exe\"";
         var second=main+" \"--user-data-dir="+b.Data+"\"";

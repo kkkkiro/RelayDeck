@@ -24,7 +24,12 @@ internal sealed class DesktopBackups(string root)
                 DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out when);
     }
 
-    public List<Entry> List(CancellationToken ct=default)
+    // Saved next to the cards whenever the archived list or the sidebar layout changes. These follow the same
+    // retention as the cards, but are not offered for restore.
+    static readonly string[] Extras=["archived-sessions.idx",DesktopSessions.LayoutBackup];
+
+    public List<Entry> List(CancellationToken ct=default)=>Entries(ValidName,ct);
+    List<Entry> Entries(Func<string,bool> include,CancellationToken ct)
     {
         var result=new List<Entry>();
         if(!DesktopProfile.Plain(root) || !DesktopProfile.Plain(DirectoryName))return result;
@@ -36,9 +41,9 @@ internal sealed class DesktopBackups(string root)
             {
                 if(!Guid.TryParseExact(dir.Name,"N",out var account) || account==Guid.Empty ||
                     dir.Attributes.HasFlag(FileAttributes.ReparsePoint))continue;
-                foreach(var f in dir.EnumerateFiles("local_*.json"))
+                foreach(var f in dir.EnumerateFiles())
                 {
-                    if(!ValidName(f.Name) || f.Attributes.HasFlag(FileAttributes.ReparsePoint) || f.Length is <=0 or >16777216)continue;
+                    if(!include(f.Name) || f.Attributes.HasFlag(FileAttributes.ReparsePoint) || f.Length is <=0 or >16777216)continue;
                     result.Add(new(f.FullName,account,f.Name,when,f.Length,f.LastWriteTimeUtc));
                 }
             }
@@ -74,7 +79,7 @@ internal sealed class DesktopBackups(string root)
     {
         string account=Path.GetDirectoryName(entry.File)!;
         string batch=Path.GetDirectoryName(account)!;
-        if(!ValidName(entry.Name) || !Batch(Path.GetFileName(batch),out var when) || when!=entry.When ||
+        if(!ValidName(entry.Name) && !Extras.Contains(entry.Name) || !Batch(Path.GetFileName(batch),out var when) || when!=entry.When ||
             !Preferences.Same(entry.File,Path.Combine(DirectoryName,Path.GetFileName(batch),entry.Account.ToString("N"),entry.Name)) ||
             !DesktopProfile.Plain(root) || !DesktopProfile.Plain(DirectoryName) ||
             !DesktopProfile.Plain(batch) || !DesktopProfile.Plain(account) ||
@@ -86,7 +91,13 @@ internal sealed class DesktopBackups(string root)
     {
         if(!Preferences.DayOptions.Contains(days) || !Preferences.SizeOptions.Contains(mib) || (days==0 && mib==0))return 0;
         int count=0;
-        var entries=List(ct);
+        var entries=Entries(name=>ValidName(name) || Extras.Contains(name),ct);
+        void Check(Entry entry)
+        {
+            Verify(entry);
+            if(ValidName(entry.Name))Mode(Parse(Read(entry.File),entry.Name));
+            else if(JsonNode.Parse(Read(entry.File)) is not JsonObject)throw new InvalidDataException();
+        }
         var newest=entries.DistinctBy(e=>(e.Account,e.Name)).ToDictionary(e=>(e.Account,e.Name));
         var checkedNewest=new HashSet<Entry>();
         foreach(var entry in Expired(entries,days,mib*1024L*1024,DateTime.UtcNow))
@@ -97,10 +108,10 @@ internal sealed class DesktopBackups(string root)
             var keep=newest[(entry.Account,entry.Name)];
             try
             {
-                if(!checkedNewest.Contains(keep)){Describe(keep);checkedNewest.Add(keep);}
+                if(!checkedNewest.Contains(keep)){Check(keep);checkedNewest.Add(keep);}
                 Verify(keep);
                 Verify(entry);
-                Parse(Read(entry.File),entry.Name);
+                if(ValidName(entry.Name))Parse(Read(entry.File),entry.Name);
             }
             catch(Exception e) when(DesktopProfile.FileError(e) || e is InvalidDataException or InvalidOperationException or FormatException)
             {DiagnosticsLog.Record(root,"backup","blocked");continue;}

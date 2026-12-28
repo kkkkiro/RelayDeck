@@ -6,10 +6,11 @@ internal sealed partial class DesktopSessions
     // still checks the profiles, enumerates cards and processes deletion markers
     // and membership exclusions before consulting these snapshots.
     sealed record Poll(DesktopProfile[] Targets,(long,DateTime)? OriginsStamp,(long,DateTime)? ModesStamp,
-        Dictionary<string,Owner> Owners,ModeIndex Modes,Dictionary<string,Card[]> Completed)
+        (long,DateTime)? SidebarStamp,Dictionary<string,Owner> Owners,ModeIndex Modes,SidebarIndex Sidebar,Dictionary<string,Card[]> Completed)
     {
-        public bool Matches(List<DesktopProfile> targets,string origins,string modes)=>
-            Targets.SequenceEqual(targets) && OriginsStamp==IndexStamp(origins) && ModesStamp==IndexStamp(modes);
+        public bool Matches(List<DesktopProfile> targets,string origins,string modes,string sidebar)=>
+            Targets.SequenceEqual(targets) && OriginsStamp==IndexStamp(origins) && ModesStamp==IndexStamp(modes) &&
+            SidebarStamp==IndexStamp(sidebar);
     }
     Poll? lastPoll;
     internal int ReusedGroups {get;private set;}
