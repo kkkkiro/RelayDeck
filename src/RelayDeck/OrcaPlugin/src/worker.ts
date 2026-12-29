@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { Account, Limit, Session, View } from './protocol'
 import { ROOT } from './root'
 
-type Saved = { id: string; name: string; home: string; limits: Limit[]; checked: string | null }
+type Saved = { id: string; name: string; home: string; limits: Limit[]; checked: string | null; hidden?: boolean }
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const json = async (file: string) => JSON.parse(await readFile(join(ROOT, file), 'utf8'))
@@ -16,7 +16,7 @@ const room = (limit: Limit, now: number) => (limit.resets && Date.parse(limit.re
 
 async function accounts(): Promise<{ list: Account[]; auto: string | null }> {
   const now = Date.now()
-  const saved: Saved[] = (await json('accounts.json')).accounts
+  const saved: Saved[] = (await json('accounts.json')).accounts.filter((a: Saved) => !a.hidden)
   const rows = await Promise.all(saved.map(async (a) => {
     const limits = a.limits.map((l) => ({ ...l, left: room(l, now) }))
     const common = limits.filter((l) => l.common)
@@ -46,12 +46,13 @@ let timer: NodeJS.Timeout | undefined
 export default function activate(orca: OrcaWorkerApi): void {
   async function sessions(): Promise<Session[]> {
     if (!orca.host.has('agents.list')) return []
+    const names = new Map<string, string>((await json('accounts.json')).accounts.map((a: Saved) => [a.id, a.name]))
     const { agents } = await orca.host.call('agents.list')
     const rows = agents.filter((a) => a.agent === 'claude' && a.sessionId && ID.test(a.sessionId))
     return Promise.all(rows.map(async (a) => ({
       id: a.sessionId!,
       title: a.title || 'Claude',
-      account: await readFile(join(ROOT, 'sessions', a.sessionId!.toLowerCase() + '.txt'), 'utf8').then((t) => t.trim(), () => null)
+      account: await readFile(join(ROOT, 'sessions', a.sessionId!.toLowerCase() + '.txt'), 'utf8').then((t) => names.get(t.trim()) ?? null, () => null)
     })))
   }
 

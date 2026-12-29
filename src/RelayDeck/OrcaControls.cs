@@ -7,7 +7,6 @@ public partial class MainWindow
     OrcaLink? orcaLink;
     internal OrcaLink Orca=>orcaLink??=new(storageRoot);
     bool orcaChecked;
-    internal string[] OrcaMissing {get;private set;}=[];
 
     // Returns the problem to show, or null.
     internal async Task<string?> ConnectOrca(bool connect)
@@ -17,7 +16,7 @@ public partial class MainWindow
             if(connect)
             {
                 if(cli==null)return "Claude Code를 찾지 못했습니다. 실행 파일 경로를 먼저 확인하세요.";
-                OrcaMissing=await Orca.Connect(cli,accounts.ToArray(),closed.Token);
+                await Orca.Connect(cli,accounts.ToArray(),closed.Token);
                 orcaChecked=true;
             }
             else await Orca.Disconnect(closed.Token);
@@ -49,7 +48,7 @@ public partial class MainWindow
                 await Orca.Upgrade(closed.Token);
                 orcaChecked=true;
             }
-            OrcaMissing=await Orca.Update(claude,accounts.ToArray(),closed.Token);
+            await Orca.Update(claude,accounts.ToArray(),closed.Token);
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception e) when(e is OrcaLink.OrcaException or IOException or UnauthorizedAccessException or

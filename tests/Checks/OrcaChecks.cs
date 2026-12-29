@@ -90,8 +90,10 @@ internal static class OrcaChecks
             store.Save(state with {Accounts=[b]});
             store.Choice="auto";
             check(Start(["--resume="+one]) is {Code:1,Seen:null},"A session is not moved to another account by itself");
-            store.Choice="b";
-            check(Start(["--resume="+one]).Seen!.Config==b.Home && store.Bound(Guid.Parse(one))=="b","A removed account is replaced by the one the person chose");
+            store.Save(state with {Accounts=[a with {Hidden=true},b]});
+            store.Choice="a";
+            check(Start(["--resume="+one]).Seen!.Config==a.Home,"A session continues on an account that is no longer offered");
+            check(Start(["--session-id",Guid.NewGuid().ToString()]).Seen!.Config==b.Home,"A new session never uses an account that is no longer offered");
 
             // Ending only the launcher ends Claude Code too, and an update can replace a launcher in use.
             var hold=new ProcessStartInfo(launcher) {UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--hold","--version"}};
@@ -127,10 +129,17 @@ internal static class OrcaChecks
                 return row;
             }
             var rows=new[]{Row("회사","one@example.com","o1"),Row("개인","two@example.com","other")};
-            var built=OrcaLink.Build(new("claude.exe"),logins,rows,null);
-            check(built.Accounts[0] is {Name:"회사",Limits:[{Name:"주간",Left:64,Common:true},{Name:"Fable 주간",Common:false}]},"Orca accounts take RelayDeck names and limits");
-            check(built.Accounts[1] is {Name:"two@example.com",Limits.Count:0} && OrcaLink.Missing(logins,rows).SequenceEqual(["개인"]),
-                "The same address in another organization is a different account");
+            var claude=new Claude("claude.exe");
+            string own=OrcaLink.IdOf(rows[1].Profile);
+            var built=OrcaLink.Build(claude,logins,rows,null);
+            check(built.Accounts[0] is {Id:"m1",Name:"회사",Limits:[{Name:"주간",Left:64,Common:true},{Name:"Fable 주간",Common:false}]},"An account in both uses Orca's folder with RelayDeck's name and limits");
+            check(built.Accounts[1].Id==own && built.Accounts[1] is {Name:"개인",Limits.Count:2} && built.Accounts[1].Home==rows[1].Profile.Directory,
+                "An account registered only in RelayDeck is offered from its own folder");
+            check(built.Accounts[2] is {Id:"system",Name:"two@example.com",Limits.Count:0},"The same address in another organization is a different account");
+            check(OrcaLink.Build(claude,[],rows,null).Accounts.Count==2,"No sign-in in Orca is needed");
+            var unchecked1=new AccountRow(rows[1].Profile,0);
+            check(OrcaLink.Build(claude,logins,[rows[0],unchecked1],built).Accounts.Single(x=>x.Id==own) is {Hidden:false,Limits.Count:2},"An account stays offered while it has not been checked");
+            check(OrcaLink.Build(claude,logins,[rows[0]],built).Accounts.Single(x=>x.Id==own).Hidden,"An account removed from RelayDeck is kept only for its sessions");
         }
         finally {if(Directory.Exists(root))Directory.Delete(root,true);}
     }

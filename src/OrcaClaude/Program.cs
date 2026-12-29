@@ -45,6 +45,7 @@ internal static class Program
         {
             foreach(var key in Credentials)start.Environment.Remove(key);
             start.Environment["CLAUDE_CONFIG_DIR"]=account.Home;
+            AddStatusHooks(start,account.Home);
         }
         Console.CancelKeyPress+=(_,e)=>e.Cancel=true; // Claude Code handles Ctrl+C itself.
         using var job=new ChildJob();
@@ -62,6 +63,19 @@ internal static class Program
         }
     }
 
+    // Orca installs its status hooks in its own account folders. For any other folder its shell passes them as a
+    // plugin, but only when the command is called claude, so do the same here.
+    static void AddStatusHooks(ProcessStartInfo start,string home)
+    {
+        const string key="CLAUDE_CODE_PLUGIN_DIRS";
+        if(Environment.GetEnvironmentVariable("ORCA_CLAUDE_HOOK_PLUGIN_DIR") is not {Length:>0} plugin ||
+            !File.Exists(Path.Combine(plugin,"hooks","hooks.json")))return;
+        try {if(File.ReadAllText(Path.Combine(home,"settings.json")).Contains("orca",StringComparison.OrdinalIgnoreCase))return;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException) { }
+        var folders=(Environment.GetEnvironmentVariable(key) ?? "").Split(Path.PathSeparator,StringSplitOptions.RemoveEmptyEntries);
+        if(!folders.Contains(plugin))start.Environment[key]=string.Join(Path.PathSeparator,[..folders,plugin]);
+    }
+
     internal static (OrcaAccount? Account,Guid? Added) Choose(OrcaStore store,OrcaState state,string[] args,bool piped)
     {
         if(args.Length>0 && Commands.Contains(args[0]))return default;
@@ -76,18 +90,12 @@ internal static class Program
             if(name is "--resume" or "-r" && Guid.TryParse(value,out var old))resume=old;
             if(name=="--session-id" && Guid.TryParse(value,out var given))session=given;
         }
-        // Another account may take over a session only if the person picked that account.
+        // The conversation is stored in that account's folder, so no other account can take it over.
         OrcaAccount Find(string bound)=>state.Accounts.FirstOrDefault(a=>a.Id==bound) ??
-            state.Accounts.FirstOrDefault(a=>a.Id==store.Choice) ??
-            throw new InvalidOperationException("이 세션에서 쓰던 계정이 Orca에 없습니다. Claude 계정 패널에서 계정을 직접 고른 뒤 다시 여세요.");
+            throw new InvalidOperationException("이 세션에서 쓰던 계정 폴더가 없습니다. 새 세션을 여세요.");
         if((session ?? resume) is {} id)
         {
-            if(store.Bound(id) is {} own)
-            {
-                var kept=Find(own);
-                if(kept.Id!=own)store.Bind(id,kept.Id);
-                return (kept,null);
-            }
+            if(store.Bound(id) is {} own)return (Find(own),null);
             OrcaAccount? account;
             if(resume is {} source)
             {

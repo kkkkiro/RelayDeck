@@ -318,8 +318,7 @@ internal sealed partial class Dialog : Window
             {
                 orca.Content=current.OrcaConnected ? "Orca 연결 해제" : "Orca에 연결";
                 orcaState.Text=current.OrcaConnected
-                    ? "연결됨 · Orca 오른쪽의 ‘Claude 계정’ 패널에서 새 세션이 사용할 계정을 고릅니다."+
-                        (owner.OrcaMissing.Length==0 ? "" : "\nOrca에 로그인되지 않은 계정: "+string.Join(", ",owner.OrcaMissing)+" · Orca 설정에서 추가하면 패널에 나타납니다.")
+                    ? "연결됨 · Orca 오른쪽의 ‘Claude 계정’ 패널에서 새 세션이 사용할 계정을 고릅니다. RelayDeck에 등록한 계정이 자동으로 나타납니다."
                     : "Orca에 ‘Claude 계정’ 패널을 설치하고, Orca의 Claude 실행 명령을 RelayDeck 실행 파일로 바꿉니다. "+
                         "패널은 이 PC의 파일에 접근할 수 있는 플러그인으로 실행됩니다. 열려 있는 세션은 그대로 유지됩니다.";
             }

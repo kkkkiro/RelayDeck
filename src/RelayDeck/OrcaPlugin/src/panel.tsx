@@ -53,7 +53,7 @@ export default function Panel() {
           <Heading level={3}>이 작업공간의 세션</Heading>
           <List label="이 작업공간의 세션">
             {v.sessions.map((s) => (
-              <ListItem key={s.id} title={s.title} description={name(s.account) ?? 'Orca 기본 계정'} />
+              <ListItem key={s.id} title={s.title} description={s.account ?? 'Orca 기본 계정'} />
             ))}
           </List>
         </Stack>

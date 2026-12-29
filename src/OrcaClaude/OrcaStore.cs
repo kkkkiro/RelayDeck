@@ -10,7 +10,8 @@ internal sealed record OrcaLimit(string Name,double Left,DateTimeOffset? Resets,
     // A window that has reset since the last check is full again.
     public double At(DateTimeOffset now)=>Resets is {} end && end<=now ? 100 : Left;
 }
-internal sealed record OrcaAccount(string Id,string Name,string Home,List<OrcaLimit> Limits,DateTimeOffset? Checked)
+internal sealed record OrcaAccount(string Id,string Name,string Home,List<OrcaLimit> Limits,DateTimeOffset? Checked,
+    bool Hidden=false) // No longer offered, but sessions that started on it still use its folder.
 {
     public double? Left(DateTimeOffset now)
     {
@@ -86,7 +87,7 @@ internal sealed class OrcaStore(string root)
     }
     public void Bind(Guid id,string account)=>Write(SessionFile(id),account);
 
-    static bool Ready(OrcaAccount a)=>File.Exists(Path.Combine(a.Home,".credentials.json"));
+    static bool Ready(OrcaAccount a)=>!a.Hidden && File.Exists(Path.Combine(a.Home,".credentials.json"));
 
     // A chosen account is used even when its limit is low. Auto takes the most room, then the earliest reset.
     // Accounts whose limits are unknown come after every account that is known to have room.

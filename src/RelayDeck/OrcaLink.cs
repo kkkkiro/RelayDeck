@@ -7,8 +7,9 @@ using System.Text.Json;
 
 namespace RelayDeck;
 
-// Lets Orca start each Claude session with its own account. Orca keeps the logins: RelayDeck only learns where each
-// account's folder is, and never opens a credential file.
+// Lets Orca start each Claude session with its own account. Every account in RelayDeck is offered. One that Orca is
+// also signed in to runs from Orca's folder, which shares the skills and history there; the others run from RelayDeck's.
+// Neither credential file is ever opened.
 internal sealed class OrcaLink(string storageRoot)
 {
     internal const string PluginKey="local.relaydeck-accounts";
@@ -122,31 +123,51 @@ internal sealed class OrcaLink(string storageRoot)
     static bool Same(Login login,string email,string organization)=>login.Email.Equals(email,StringComparison.OrdinalIgnoreCase) &&
         login.Organization.Equals(organization,StringComparison.OrdinalIgnoreCase);
 
-    internal static OrcaState Build(Claude claude,IEnumerable<Login> logins,IEnumerable<AccountRow> rows,OrcaState? previous)=>
-        new(1,claude.Exe,claude.Script,logins.Select(login=>{
-            var row=rows.FirstOrDefault(r=>r.Who is {} who && Same(login,who.Email,who.Organization));
+    internal static string IdOf(Profile profile)=>"relaydeck-"+Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes(Preferences.Normalize(profile.Directory).ToUpperInvariant())))[..16].ToLowerInvariant();
+    internal static OrcaState Build(Claude claude,IEnumerable<Login> logins,IEnumerable<AccountRow> rows,OrcaState? previous)
+    {
+        static List<OrcaLimit> Limits(AccountRow row)=>row.Limits.Where(l=>l.Key is "session" or "week" or "model")
+            .Select(l=>new OrcaLimit(UsageInsights.Title(l),Math.Round(l.Left,1),l.Resets,l.Key!="model")).ToList();
+        var accounts=new List<OrcaAccount>();
+        var used=new HashSet<Login>();
+        var seen=new List<Identity>();
+        foreach(var row in rows)
+        {
+            string own=IdOf(row.Profile);
+            if(row.Who is not {} who)
+            {
+                // Not checked yet, or the check failed. Keep offering what was known.
+                if(previous?.Accounts.FirstOrDefault(a=>a.Id==own && !a.Hidden) is {} known)accounts.Add(known with {Name=row.Profile.Label});
+                continue;
+            }
+            if(seen.Any(i=>i.Email.Equals(who.Email,StringComparison.OrdinalIgnoreCase) && i.Organization==who.Organization))continue;
+            seen.Add(who);
+            var login=logins.FirstOrDefault(l=>Same(l,who.Email,who.Organization));
+            if(login!=null)used.Add(login);
+            accounts.Add(new(login?.Id ?? own,row.Profile.Label,login?.Home ?? row.Profile.Directory,Limits(row),row.Checked));
+        }
+        foreach(var login in logins.Where(l=>!used.Contains(l)))
+        {
             var old=previous?.Accounts.FirstOrDefault(a=>a.Id==login.Id);
-            if(row==null)return new OrcaAccount(login.Id,old?.Name ?? login.Email,login.Home,old?.Limits ?? [],old?.Checked);
-            return new OrcaAccount(login.Id,row.Profile.Label,login.Home,row.Limits.Where(l=>l.Key is "session" or "week" or "model")
-                .Select(l=>new OrcaLimit(UsageInsights.Title(l),Math.Round(l.Left,1),l.Resets,l.Key!="model")).ToList(),row.Checked);
-        }).ToList());
+            accounts.Add(new(login.Id,old?.Name ?? login.Email,login.Home,old?.Limits ?? [],old?.Checked));
+        }
+        if(previous!=null)accounts.AddRange(previous.Accounts.Where(a=>accounts.All(n=>n.Id!=a.Id) && Directory.Exists(a.Home))
+            .Select(a=>a with {Hidden=true}).ToArray());
+        return new(1,claude.Exe,claude.Script,accounts);
+    }
 
-    // Accounts in RelayDeck that Orca is not signed in to.
-    internal static string[] Missing(IEnumerable<Login> logins,IEnumerable<AccountRow> rows)=>
-        rows.Where(r=>r.Who is {} who && !logins.Any(l=>Same(l,who.Email,who.Organization))).Select(r=>r.Profile.Label).ToArray();
-
-    public async Task<string[]> Update(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
+    public async Task Update(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
     {
         await gate.WaitAsync(token);
-        try {return await UpdateAccounts(claude,rows,token);}
+        try {await UpdateAccounts(claude,rows,token);}
         finally {gate.Release();}
     }
-    async Task<string[]> UpdateAccounts(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
+    async Task UpdateAccounts(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
     {
-        var logins=await Logins(token);
-        if(logins.Count==0)throw new OrcaException("Orca에 로그인된 Claude 계정이 없습니다. Orca 설정에서 계정을 먼저 추가하세요.");
-        store.Save(Build(claude,logins,rows,store.Load()));
-        return Missing(logins,rows);
+        var state=Build(claude,await Logins(token),rows,store.Load());
+        if(state.Accounts.All(a=>a.Hidden))throw new OrcaException("RelayDeck에 로그인된 계정이 없습니다. 계정을 먼저 추가하세요.");
+        store.Save(state);
     }
 
     static byte[] Resource(string name)
@@ -218,7 +239,7 @@ internal sealed class OrcaLink(string storageRoot)
         }
     }
 
-    public async Task<string[]> Connect(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
+    public async Task Connect(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
     {
         if(!Installed)throw new OrcaException("Orca가 설치되어 있지 않습니다.");
         await gate.WaitAsync(token);
@@ -227,12 +248,11 @@ internal sealed class OrcaLink(string storageRoot)
             var command=await CurrentCommand(token);
             if(command!="" && command!=Command)
                 throw new OrcaException("Orca에 다른 Claude 실행 명령이 지정되어 있어 바꾸지 않았습니다.\n"+command);
-            var missing=await UpdateAccounts(claude,rows,token);
+            await UpdateAccounts(claude,rows,token);
             InstallLauncher();
             await InstallPlugin(token);
             // Last, so that Orca never points at something incomplete.
             if(command=="")await SetCommand(Command,token);
-            return missing;
         }
         finally {gate.Release();}
     }
