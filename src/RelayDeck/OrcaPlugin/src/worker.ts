@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { Account, Limit, Session, View } from './protocol'
 import { ROOT } from './root'
 
-type Saved = { id: string; name: string; home: string; limits: Limit[]; checked: string | null; hidden?: boolean }
+type Saved = { id: string; name: string; home: string; limits: Limit[]; checked: string | null; login?: string | null; hidden?: boolean }
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const json = async (file: string) => JSON.parse(await readFile(join(ROOT, file), 'utf8'))
@@ -22,7 +22,7 @@ async function accounts(): Promise<{ list: Account[]; auto: string | null }> {
     const common = limits.filter((l) => l.common)
     const ends = common.map((l) => (l.resets ? Date.parse(l.resets) : 0)).filter((t) => t > now)
     return {
-      ready: await access(join(a.home, '.credentials.json')).then(() => true, () => false),
+      ready: await access(join(a.login ?? a.home, '.credentials.json')).then(() => true, () => false),
       end: ends.length ? Math.min(...ends) : Infinity,
       row: { id: a.id, name: a.name, limits, checked: a.checked, left: common.length ? Math.min(...common.map((l) => l.left)) : null }
     }
@@ -32,12 +32,23 @@ async function accounts(): Promise<{ list: Account[]; auto: string | null }> {
   return { list: rows.map((r) => r.row), auto: best?.row.id ?? null }
 }
 
-async function choice(): Promise<string> {
+type Choice = { next: string; autoSwitch: boolean }
+async function choice(): Promise<Choice> {
   try {
-    const { next } = await json('choice.json')
-    return typeof next === 'string' && next ? next : 'auto'
+    const { next, autoSwitch } = await json('choice.json')
+    return { next: typeof next === 'string' && next ? next : 'auto', autoSwitch: autoSwitch !== false }
   } catch {
-    return 'auto'
+    return { next: 'auto', autoSwitch: true }
+  }
+}
+async function save(change: Partial<Choice>): Promise<void> {
+  const file = join(ROOT, 'choice.json')
+  const temp = file + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temp, JSON.stringify({ ...(await choice()), ...change }))
+    await rename(temp, file)
+  } finally {
+    await rm(temp, { force: true })
   }
 }
 
@@ -58,11 +69,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function view(): Promise<View> {
     try {
-      const [{ list, auto }, next, open] = await Promise.all([accounts(), choice(), sessions().catch(() => [])])
+      const [{ list, auto }, { next, autoSwitch }, open] = await Promise.all([accounts(), choice(), sessions().catch(() => [])])
       const known = next === 'auto' || list.some((a) => a.id === next) ? next : 'auto'
-      return { next: known, auto, accounts: list, sessions: open, error: null }
+      return { next: known, auto, accounts: list, sessions: open, autoSwitch, error: null }
     } catch {
-      return { next: 'auto', auto: null, accounts: [], sessions: [], error: 'RelayDeck에서 Orca를 다시 연결하세요.' }
+      return { next: 'auto', auto: null, accounts: [], sessions: [], autoSwitch: true, error: 'RelayDeck에서 Orca를 다시 연결하세요.' }
     }
   }
 
@@ -86,14 +97,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('accounts.choose', async ({ next }) => {
     const { list } = await accounts()
     if (next !== 'auto' && !list.some((a) => a.id === next)) throw Object.assign(new Error('unknown account'), { code: 'invalid_params' })
-    const file = join(ROOT, 'choice.json')
-    const temp = file + '.' + randomUUID() + '.tmp'
-    try {
-      await writeFile(temp, JSON.stringify({ next }))
-      await rename(temp, file)
-    } finally {
-      await rm(temp, { force: true })
-    }
+    await save({ next })
+    return show()
+  })
+  orca.panels.handle('accounts.autoSwitch', async ({ on }) => {
+    await save({ autoSwitch: on === true })
     return show()
   })
   void show()

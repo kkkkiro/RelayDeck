@@ -10,7 +10,7 @@ internal static class DiagnosticsLog
     static bool Allowed(string area,string code)=>
         area is "desktop" or "usage" or "update" or "backup" or "settings" or "tray" or "terminal" or "orca" &&
         code is "conflict" or "failed" or "rollback" or "recovered" or "check-failed" or "blocked"
-            or "restore" or "undo" or "pruned" or "retry" or "launch-failed" or "unavailable";
+            or "restore" or "undo" or "pruned" or "retry" or "launch-failed" or "unavailable" or "switched" or "switch-none" or "switch-failed";
 
     static bool Safe(string file)
     {

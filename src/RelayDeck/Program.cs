@@ -18,6 +18,11 @@ internal static class Program
             RelaySignal.Forward(channel,Console.OpenStandardInput()).GetAwaiter().GetResult();
             return;
         }
+        if(args is ["--orca-limit",..])
+        {
+            OrcaSwitch.Run(args).GetAwaiter().GetResult();
+            return;
+        }
         Guid id=default;
         bool updated=args is ["--updated",var nonce] && Guid.TryParseExact(nonce,"N",out id);
         EventWaitHandle? startup=null;

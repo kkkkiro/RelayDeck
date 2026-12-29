@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "relaydeck-accounts",
   "name": "RelayDeck 계정",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "새 Claude 세션이 사용할 계정을 고르고 계정별 잔여 한도를 봅니다.",
   "engines": {
     "orca": ">=1.4.326"

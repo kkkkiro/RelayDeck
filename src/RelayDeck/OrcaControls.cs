@@ -43,12 +43,12 @@ public partial class MainWindow
         if(!settings.OrcaConnected || cli is not {} claude || !Orca.Installed || closed.IsCancellationRequested)return;
         try
         {
+            await Orca.Update(claude,accounts.ToArray(),closed.Token);
             if(!orcaChecked)
             {
                 await Orca.Upgrade(closed.Token);
                 orcaChecked=true;
             }
-            await Orca.Update(claude,accounts.ToArray(),closed.Token);
         }
         catch(OperationCanceledException) when(closed.IsCancellationRequested) { }
         catch(Exception e) when(e is OrcaLink.OrcaException or IOException or UnauthorizedAccessException or

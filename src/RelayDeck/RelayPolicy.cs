@@ -6,10 +6,7 @@ namespace RelayDeck;
 // Identifiers bind an opt-in to a specific profile and login, not just the displayed label.
 internal static class RelayPolicy
 {
-    public const string ContinuePrompt =
-        "방금 사용 한도로 중단된 작업을 같은 세션에서 이어서 진행하세요. 직전 요청과 현재 파일, 실행 결과를 확인해 " +
-        "이미 끝낸 일은 반복하지 마세요. 실행 결과가 불분명한 결제, 게시, 삭제 등 되돌리기 어려운 작업은 " +
-        "재시도하지 말고 사용자에게 확인하세요. 남은 요청이 없다면 중단하고 알려주세요.";
+    public const string ContinuePrompt=OrcaStore.ContinuePrompt;
 
     public static string Key(Profile profile, Identity? user)
     {
@@ -48,9 +45,14 @@ internal static class RelayPolicy
         var eligible=candidates.Where(x=>x.Data.User is {} user &&
                 !user.Email.Equals(owner.Email,StringComparison.OrdinalIgnoreCase) &&
                 !tried.Contains(user.Email) && Allowed(options,x.Profile,user))
-            .Select(x=>(x.Profile,Limits:Availability(x.Data,model,now)))
-            .Where(x=>x.Limits.Room>0);
-        var ranked=options.PreferSoonestReset
+            .Select(x=>(x.Profile,x.Data));
+        return Best(options.PreferSoonestReset,model,eligible,now);
+    }
+
+    public static Profile? Best(bool soonest,string model,IEnumerable<(Profile Profile, Readout Data)> candidates, DateTimeOffset now)
+    {
+        var eligible=candidates.Select(x=>(x.Profile,Limits:Availability(x.Data,model,now))).Where(x=>x.Limits.Room>0);
+        var ranked=soonest
             ? eligible.OrderBy(x=>x.Limits.NextReset ?? DateTimeOffset.MaxValue).ThenByDescending(x=>x.Limits.Room)
             : eligible.OrderByDescending(x=>x.Limits.Room);
         return ranked.Select(x=>x.Profile).FirstOrDefault();

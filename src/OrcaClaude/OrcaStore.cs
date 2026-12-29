@@ -11,6 +11,7 @@ internal sealed record OrcaLimit(string Name,double Left,DateTimeOffset? Resets,
     public double At(DateTimeOffset now)=>Resets is {} end && end<=now ? 100 : Left;
 }
 internal sealed record OrcaAccount(string Id,string Name,string Home,List<OrcaLimit> Limits,DateTimeOffset? Checked,
+    string? Login=null, // Where the sign-in is kept, if not in Home. Home is then one of the folders OrcaHome prepares.
     bool Hidden=false) // No longer offered, but sessions that started on it still use its folder.
 {
     public double? Left(DateTimeOffset now)
@@ -19,11 +20,16 @@ internal sealed record OrcaAccount(string Id,string Name,string Home,List<OrcaLi
         return common.Length==0 ? null : common.Min(l=>l.At(now));
     }
 }
-internal sealed record OrcaState(int Version,string Claude,string? Script,List<OrcaAccount> Accounts);
+internal sealed record OrcaState(int Version,string Claude,string? Script,List<OrcaAccount> Accounts,string? App=null);
 
 internal sealed class OrcaStore(string root)
 {
     internal const string Auto="auto",Launcher="relaydeck-claude.exe";
+    // Sent when a session continues on another account after a limit, here and in RelayDeck's own terminals.
+    public const string ContinuePrompt =
+        "방금 사용 한도로 중단된 작업을 같은 세션에서 이어서 진행하세요. 직전 요청과 현재 파일, 실행 결과를 확인해 " +
+        "이미 끝낸 일은 반복하지 마세요. 실행 결과가 불분명한 결제, 게시, 삭제 등 되돌리기 어려운 작업은 " +
+        "재시도하지 말고 사용자에게 확인하세요. 남은 요청이 없다면 중단하고 알려주세요.";
     static readonly JsonSerializerOptions Format=new(JsonSerializerDefaults.Web) {WriteIndented=true,
         Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     public string Root=>root;
@@ -77,8 +83,38 @@ internal sealed class OrcaStore(string root)
             }
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException){return Auto;}
         }
-        set=>Write(ChoiceFile,JsonSerializer.Serialize(new {next=value},Format));
+        set=>Write(ChoiceFile,JsonSerializer.Serialize(new {next=value,autoSwitch=AutoSwitch},Format));
     }
+    // On unless it was turned off in Orca's panel.
+    public bool AutoSwitch
+    {
+        get
+        {
+            try
+            {
+                using var doc=JsonDocument.Parse(File.ReadAllText(ChoiceFile));
+                return !doc.RootElement.TryGetProperty("autoSwitch",out var on) || on.ValueKind!=JsonValueKind.False;
+            }
+            catch(Exception e) when(e is FileNotFoundException or DirectoryNotFoundException){return true;}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException){return false;}
+        }
+    }
+    // The session a launcher should reopen, written just before it is signalled. /clear can have replaced the one it started.
+    string MoveFile(int launcher)=>Path.Combine(root,"moves",launcher+".txt");
+    public void Move(int launcher,Guid session)=>Write(MoveFile(launcher),session.ToString("D"));
+    public Guid? TakeMove(int launcher)
+    {
+        try
+        {
+            string text=File.ReadAllText(MoveFile(launcher));
+            File.Delete(MoveFile(launcher));
+            return Guid.TryParse(text,out var id) ? id : null;
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){return null;}
+    }
+    public string HomeOf(string account)=>Path.Combine(root,"homes",account);
+    public string HooksFolder=>Path.Combine(root,"claude-plugin");
+    internal static string RestartSignal(int launcher)=>@"Local\RelayDeckOrca-"+launcher;
 
     public string? Bound(Guid id)
     {
@@ -87,7 +123,7 @@ internal sealed class OrcaStore(string root)
     }
     public void Bind(Guid id,string account)=>Write(SessionFile(id),account);
 
-    static bool Ready(OrcaAccount a)=>!a.Hidden && File.Exists(Path.Combine(a.Home,".credentials.json"));
+    static bool Ready(OrcaAccount a)=>!a.Hidden && File.Exists(Path.Combine(a.Login ?? a.Home,".credentials.json"));
 
     // A chosen account is used even when its limit is low. Auto takes the most room, then the earliest reset.
     // Accounts whose limits are unknown come after every account that is known to have room.

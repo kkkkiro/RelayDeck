@@ -22,6 +22,7 @@ internal static class Program
         {
             if (UpdateChecks.Probe(args) is int result) return result;
             if(OrcaChecks.Fake(args) is int reply)return reply;
+            if(args is ["--orca-limit",..])return OrcaChecks.LiveLimit(args);
             if(args is ["orca-live",..])return OrcaChecks.Live(args);
             if(args is ["orca"]) { OrcaChecks.Run(Assert);return 0; }
             if(args is [_] && BrowserLogin.ForwardIfRequested(args))return 0;

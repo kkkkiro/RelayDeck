@@ -7,9 +7,8 @@ using System.Text.Json;
 
 namespace RelayDeck;
 
-// Lets Orca start each Claude session with its own account. Every account in RelayDeck is offered. One that Orca is
-// also signed in to runs from Orca's folder, which shares the skills and history there; the others run from RelayDeck's.
-// Neither credential file is ever opened.
+// Lets Orca start each Claude session with its own account. Every account in RelayDeck is offered, and none has to be
+// added to Orca. Credential files are never opened.
 internal sealed class OrcaLink(string storageRoot)
 {
     internal const string PluginKey="local.relaydeck-accounts";
@@ -24,7 +23,6 @@ internal sealed class OrcaLink(string storageRoot)
     string PluginFolder=>Path.Combine(store.Root,"plugin");
     public bool Installed=>File.Exists(Cli);
 
-    internal sealed record Login(string Id,string Email,string Organization,string Home);
     internal sealed class OrcaException(string message) : Exception(message);
 
     async Task<JsonElement> Run(CancellationToken token,params string[] args)
@@ -98,74 +96,47 @@ internal sealed class OrcaLink(string storageRoot)
         if(await CurrentCommand(token)!=value)throw new OrcaException("Orca에 Claude 실행 설정이 저장되지 않았습니다.");
     }
 
-    internal List<Login>? TestLogins {get;init;}
-    public async Task<List<Login>> Logins(CancellationToken token)
-    {
-        if(TestLogins!=null)return TestLogins;
-        var claude=Result(await Run(token,"account","list","--agent","claude"),"Orca의 계정 목록을 읽을 수 없습니다.").Field("claude");
-        return ReadLogins(claude);
-    }
-    internal static List<Login> ReadLogins(JsonElement claude)
-    {
-        var result=new List<Login>();
-        if(claude.Field("accounts") is {ValueKind:JsonValueKind.Array} rows)
-            foreach(var row in rows.EnumerateArray())
-                if(row.Str("managedAuthRuntime")=="host" && row.Str("id") is {Length:>0} id && Path.IsPathFullyQualified(row.Str("home")))
-                    result.Add(new(id,row.Str("email"),row.Str("organizationUuid"),row.Str("home")));
-        // Orca's own sign-in, unless the same account is also managed.
-        var home=claude.Str("systemDefaultHome");
-        var email=claude.Str("systemDefaultEmail");
-        var organization=claude.Str("systemDefaultOrganizationUuid");
-        if(email!="" && Path.IsPathFullyQualified(home) && !result.Any(l=>Same(l,email,organization)))
-            result.Add(new("system",email,organization,home));
-        return result;
-    }
-    static bool Same(Login login,string email,string organization)=>login.Email.Equals(email,StringComparison.OrdinalIgnoreCase) &&
-        login.Organization.Equals(organization,StringComparison.OrdinalIgnoreCase);
+    public async Task Send(string chat,string text,CancellationToken token)=>
+        Result(await Run(token,"agent","send",chat,"--text",text),"Orca 채팅에 이어가기 요청을 보내지 못했습니다.");
 
     internal static string IdOf(Profile profile)=>"relaydeck-"+Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(Preferences.Normalize(profile.Directory).ToUpperInvariant())))[..16].ToLowerInvariant();
-    internal static OrcaState Build(Claude claude,IEnumerable<Login> logins,IEnumerable<AccountRow> rows,OrcaState? previous)
+    internal static OrcaState Build(Claude claude,IEnumerable<AccountRow> rows,OrcaStore store)
     {
         static List<OrcaLimit> Limits(AccountRow row)=>row.Limits.Where(l=>l.Key is "session" or "week" or "model")
             .Select(l=>new OrcaLimit(UsageInsights.Title(l),Math.Round(l.Left,1),l.Resets,l.Key!="model")).ToList();
+        var previous=store.Load();
         var accounts=new List<OrcaAccount>();
-        var used=new HashSet<Login>();
         var seen=new List<Identity>();
         foreach(var row in rows)
         {
-            string own=IdOf(row.Profile);
+            string id=IdOf(row.Profile);
             if(row.Who is not {} who)
             {
                 // Not checked yet, or the check failed. Keep offering what was known.
-                if(previous?.Accounts.FirstOrDefault(a=>a.Id==own && !a.Hidden) is {} known)accounts.Add(known with {Name=row.Profile.Label});
+                if(previous?.Accounts.FirstOrDefault(a=>a.Id==id && !a.Hidden) is {} known)accounts.Add(known with {Name=row.Profile.Label});
                 continue;
             }
             if(seen.Any(i=>i.Email.Equals(who.Email,StringComparison.OrdinalIgnoreCase) && i.Organization==who.Organization))continue;
             seen.Add(who);
-            var login=logins.FirstOrDefault(l=>Same(l,who.Email,who.Organization));
-            if(login!=null)used.Add(login);
-            accounts.Add(new(login?.Id ?? own,row.Profile.Label,login?.Home ?? row.Profile.Directory,Limits(row),row.Checked));
+            bool shared=Preferences.Same(row.Profile.Directory,Preferences.DefaultConfig);
+            accounts.Add(new(id,row.Profile.Label,shared ? row.Profile.Directory : store.HomeOf(id),Limits(row),row.Checked,
+                shared ? null : row.Profile.Directory));
         }
-        foreach(var login in logins.Where(l=>!used.Contains(l)))
-        {
-            var old=previous?.Accounts.FirstOrDefault(a=>a.Id==login.Id);
-            accounts.Add(new(login.Id,old?.Name ?? login.Email,login.Home,old?.Limits ?? [],old?.Checked));
-        }
-        if(previous!=null)accounts.AddRange(previous.Accounts.Where(a=>accounts.All(n=>n.Id!=a.Id) && Directory.Exists(a.Home))
+        if(previous!=null)accounts.AddRange(previous.Accounts.Where(a=>accounts.All(n=>n.Id!=a.Id) && Directory.Exists(a.Login ?? a.Home))
             .Select(a=>a with {Hidden=true}).ToArray());
-        return new(1,claude.Exe,claude.Script,accounts);
+        return new(1,claude.Exe,claude.Script,accounts,Environment.ProcessPath);
     }
 
     public async Task Update(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
     {
         await gate.WaitAsync(token);
-        try {await UpdateAccounts(claude,rows,token);}
+        try {UpdateAccounts(claude,rows);}
         finally {gate.Release();}
     }
-    async Task UpdateAccounts(Claude claude,IReadOnlyList<AccountRow> rows,CancellationToken token)
+    void UpdateAccounts(Claude claude,IReadOnlyList<AccountRow> rows)
     {
-        var state=Build(claude,await Logins(token),rows,store.Load());
+        var state=Build(claude,rows,store);
         if(state.Accounts.All(a=>a.Hidden))throw new OrcaException("RelayDeck에 로그인된 계정이 없습니다. 계정을 먼저 추가하세요.");
         store.Save(state);
     }
@@ -193,6 +164,18 @@ internal sealed class OrcaLink(string storageRoot)
         if(moved)File.Move(LauncherPath,aside);
         try {File.Move(temp,LauncherPath);}
         catch {if(moved)File.Move(aside,LauncherPath);throw;}
+    }
+
+    // Tells the launcher when a turn stops at a limit, and when a session continues under a new ID.
+    internal void WriteHooks()
+    {
+        object Hook(string matcher,string argument)=>new[]{new {matcher,hooks=new[]{new {type="command",command=LauncherPath,args=new[]{argument},timeout=10}}}};
+        OrcaStore.Write(Path.Combine(store.HooksFolder,".claude-plugin","plugin.json"),
+            JsonSerializer.Serialize(new {name="relaydeck-orca",version="1.0.0",description="RelayDeck account switching for Orca sessions"}));
+        OrcaStore.Write(Path.Combine(store.HooksFolder,"hooks","hooks.json"),JsonSerializer.Serialize(new {hooks=new Dictionary<string,object>
+        {
+            ["StopFailure"]=Hook("","--relaydeck-limit"),["SessionStart"]=Hook("clear|resume|fork","--relaydeck-session")
+        }}));
     }
 
     static string PluginVersion()
@@ -248,8 +231,9 @@ internal sealed class OrcaLink(string storageRoot)
             var command=await CurrentCommand(token);
             if(command!="" && command!=Command)
                 throw new OrcaException("Orca에 다른 Claude 실행 명령이 지정되어 있어 바꾸지 않았습니다.\n"+command);
-            await UpdateAccounts(claude,rows,token);
+            UpdateAccounts(claude,rows);
             InstallLauncher();
+            WriteHooks();
             await InstallPlugin(token);
             // Last, so that Orca never points at something incomplete.
             if(command=="")await SetCommand(Command,token);
@@ -264,6 +248,7 @@ internal sealed class OrcaLink(string storageRoot)
         try
         {
             InstallLauncher();
+            WriteHooks();
             if(await InstalledPlugin(token) is {ValueKind:JsonValueKind.Object} plugin && plugin.Str("version")!=PluginVersion())
                 await InstallPlugin(token);
         }

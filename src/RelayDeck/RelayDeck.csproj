@@ -23,6 +23,7 @@
     <InternalsVisibleTo Include="Checks"/>
     <Resource Include="Meter.ico" Condition="Exists('Meter.ico')"/>
     <Compile Include="../OrcaClaude/OrcaStore.cs" Link="OrcaStore.cs"/>
+    <Compile Include="../OrcaClaude/OrcaHome.cs" Link="OrcaHome.cs"/>
     <!-- build.ps1 publishes the launcher first. -->
     <EmbeddedResource Include="../../artifacts/orca/relaydeck-claude.exe" LogicalName="orca/relaydeck-claude.exe" Condition="Exists('../../artifacts/orca/relaydeck-claude.exe')"/>
     <OrcaPluginFile Include="OrcaPlugin/orca-plugin.json;OrcaPlugin/tsconfig.json;OrcaPlugin/src/*"/>

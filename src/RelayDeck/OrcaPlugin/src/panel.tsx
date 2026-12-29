@@ -1,4 +1,4 @@
-import { atom, Heading, List, ListItem, plugin, read, set, Stack, Text } from 'orca'
+import { atom, Heading, List, ListItem, plugin, read, set, Stack, Switch, Text } from 'orca'
 import type { PanelContext } from 'orca'
 import type { Account, View } from './protocol'
 
@@ -16,6 +16,14 @@ async function load(): Promise<void> {
 async function choose(next: string): Promise<void> {
   try {
     set(view, await plugin.request('accounts.choose', { next }))
+    set(failed, false)
+  } catch {
+    set(failed, true)
+  }
+}
+async function autoSwitch(on: boolean): Promise<void> {
+  try {
+    set(view, await plugin.request('accounts.autoSwitch', { on }))
     set(failed, false)
   } catch {
     set(failed, true)
@@ -48,6 +56,8 @@ export default function Panel() {
       </List>
       {read(failed) ? <Text tone="danger" size="xs">바꾸지 못했습니다. 다시 눌러 주세요.</Text> : null}
       <Text muted size="xs">한 번 고르면 바꿀 때까지 새 세션에 계속 적용됩니다. 이미 연 세션은 처음 계정을 유지합니다.</Text>
+      <Switch label="한도가 떨어지면 다른 계정으로 이어가기" checked={v.autoSwitch} onChange={(on) => autoSwitch(on)} />
+      <Text muted size="xs">세션이 한도로 멈추면 남은 한도가 있는 계정으로 옮겨 멈춘 작업을 이어갑니다. 터미널에서는 Claude Code가 묻는 계정 변경 확인을 직접 선택하세요.</Text>
       {v.sessions.length ? (
         <Stack gap="xs">
           <Heading level={3}>이 작업공간의 세션</Heading>
