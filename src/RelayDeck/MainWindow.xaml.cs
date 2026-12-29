@@ -173,6 +173,7 @@ public partial class MainWindow : Window
         row.Profile=updated;
         Save();
         Sessions();
+        _=SyncOrca();
     }
 
     void Save()
@@ -277,6 +278,7 @@ public partial class MainWindow : Window
             nextRefresh=Now.AddMinutes(settings.Interval);
             updating=false;
             Repaint();
+            _=SyncOrca();
         }
     }
 
@@ -322,6 +324,7 @@ public partial class MainWindow : Window
             active--;
             r.Busy=false;
             if(!closed.IsCancellationRequested) Repaint();
+            if(!updating)_=SyncOrca();
         }
     }
 

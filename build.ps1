@@ -4,6 +4,10 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     New-Item -ItemType Directory -Force -Path artifacts\render | Out-Null
     $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
+    dotnet restore src\OrcaClaude\OrcaClaude.csproj --configfile NuGet.Config
+    if ($LASTEXITCODE) {throw "Restore failed"}
+    dotnet publish src\OrcaClaude\OrcaClaude.csproj --no-restore -c Release --output artifacts\orca
+    if ($LASTEXITCODE) {throw "Launcher publish failed"}
     dotnet restore tests\Checks\Checks.csproj --configfile NuGet.Config
     if ($LASTEXITCODE) {throw "Restore failed"}
     dotnet build tests\Checks\Checks.csproj --no-restore -c Release

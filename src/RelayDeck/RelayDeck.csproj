@@ -22,5 +22,13 @@
     <Using Include="System.IO"/>
     <InternalsVisibleTo Include="Checks"/>
     <Resource Include="Meter.ico" Condition="Exists('Meter.ico')"/>
+    <Compile Include="../OrcaClaude/OrcaStore.cs" Link="OrcaStore.cs"/>
+    <!-- build.ps1 publishes the launcher first. -->
+    <EmbeddedResource Include="../../artifacts/orca/relaydeck-claude.exe" LogicalName="orca/relaydeck-claude.exe" Condition="Exists('../../artifacts/orca/relaydeck-claude.exe')"/>
+    <OrcaPluginFile Include="OrcaPlugin/orca-plugin.json;OrcaPlugin/tsconfig.json;OrcaPlugin/src/*"/>
+    <EmbeddedResource Include="@(OrcaPluginFile)" LogicalName="orca-plugin/$([System.String]::Copy('%(Identity)').Substring(11).Replace('\','/'))"/>
   </ItemGroup>
+  <Target Name="RequireOrcaLauncher" BeforeTargets="PrepareForPublish">
+    <Error Condition="!Exists('../../artifacts/orca/relaydeck-claude.exe')" Text="Run build.ps1: the Orca launcher has not been published."/>
+  </Target>
 </Project>

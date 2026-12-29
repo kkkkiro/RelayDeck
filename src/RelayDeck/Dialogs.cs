@@ -309,6 +309,33 @@ internal sealed partial class Dialog : Window
         };
         d.body.Children.Add(link);
         d.body.Children.Add(linkState);
+        if(owner.Orca.Installed)
+        {
+            d.body.Children.Add(Caption("Orca에서 세션별 계정 선택"));
+            var orca=new Button {HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,4,0,0)};
+            var orcaState=Info("");
+            void DescribeOrca()
+            {
+                orca.Content=current.OrcaConnected ? "Orca 연결 해제" : "Orca에 연결";
+                orcaState.Text=current.OrcaConnected
+                    ? "연결됨 · Orca 오른쪽의 ‘Claude 계정’ 패널에서 새 세션이 사용할 계정을 고릅니다."+
+                        (owner.OrcaMissing.Length==0 ? "" : "\nOrca에 로그인되지 않은 계정: "+string.Join(", ",owner.OrcaMissing)+" · Orca 설정에서 추가하면 패널에 나타납니다.")
+                    : "Orca에 ‘Claude 계정’ 패널을 설치하고, Orca의 Claude 실행 명령을 RelayDeck 실행 파일로 바꿉니다. "+
+                        "패널은 이 PC의 파일에 접근할 수 있는 플러그인으로 실행됩니다. 열려 있는 세션은 그대로 유지됩니다.";
+            }
+            DescribeOrca();
+            orca.Click+=async (_,_)=>{
+                orca.IsEnabled=d.accept.IsEnabled=false;
+                d.problem.Text="";
+                orcaState.Text="Orca 설정을 변경하는 중…";
+                var failure=await owner.ConnectOrca(!current.OrcaConnected);
+                orca.IsEnabled=d.accept.IsEnabled=true;
+                DescribeOrca();
+                if(failure!=null)orcaState.Text=failure;
+            };
+            d.body.Children.Add(orca);
+            d.body.Children.Add(orcaState);
+        }
         d.body.Children.Add(Caption("Desktop 세션 백업 자동 정리"));
         var limits=new System.Windows.Controls.Primitives.UniformGrid {Columns=2,Rows=1};
         ComboBox Limit(string label,int[] values,int selected,string unit)

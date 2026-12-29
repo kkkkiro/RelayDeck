@@ -13,6 +13,7 @@ internal sealed class Preferences
     public bool ShowUsed { get; set; }
     public bool KeepInTray { get; set; }
     public bool LoginLinkAsked { get; set; }
+    public bool OrcaConnected { get; set; }
     public bool MatchWeb { get; set; } = true;
     public bool LimitNotifications { get; set; }
     public int BackupDays { get; set; }

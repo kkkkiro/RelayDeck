@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 2,
+  "id": "relaydeck-accounts",
+  "name": "RelayDeck 계정",
+  "version": "1.0.0",
+  "description": "새 Claude 세션이 사용할 계정을 고르고 계정별 잔여 한도를 봅니다.",
+  "engines": {
+    "orca": ">=1.4.326"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "accounts",
+        "title": "Claude 계정",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "account",
+        "text": "Claude 계정",
+        "icon": "gauge",
+        "tooltip": "새 Claude 세션이 사용할 계정"      }
+    ]
+  },
+  "capabilities": [{ "kind": "agent:read" }]
+}

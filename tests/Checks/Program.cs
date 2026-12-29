@@ -21,6 +21,9 @@ internal static class Program
         try
         {
             if (UpdateChecks.Probe(args) is int result) return result;
+            if(OrcaChecks.Fake(args) is int reply)return reply;
+            if(args is ["orca-live",..])return OrcaChecks.Live(args);
+            if(args is ["orca"]) { OrcaChecks.Run(Assert);return 0; }
             if(args is [_] && BrowserLogin.ForwardIfRequested(args))return 0;
             if(args is ["--relay-event",var nonce])
             {
@@ -127,6 +130,7 @@ internal static class Program
             Evaluate();
             OperationsChecks.Run(Assert);
             UsageChecks.Run(Assert);
+            OrcaChecks.Run(Assert);
             ResetWebChecks.Run(Assert);
             UpdateChecks.Run(Assert);
             ActivityChecks();
